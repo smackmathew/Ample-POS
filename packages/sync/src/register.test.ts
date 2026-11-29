@@ -6,6 +6,7 @@ import {
   Checkout,
   formatMoney,
   parseMoney,
+  priceCart,
   quickCashAmounts,
   rewardsUsable,
   type CardReader,
@@ -268,5 +269,15 @@ describe('rewardsUsable', () => {
     expect(more.subtotalMinor).toBe(700);
     expect(more.withAccountPayment(null).accountPaymentMinor).toBeNull();
     expect(Cart.empty().withAccountPayment(0).isEmpty).toBe(true);
+  });
+  it('prices the cart at the customer’s level and discount, rounding like the server', () => {
+    const cart = Cart.empty().add(variant('a', 10000)).add(variant('b', 1999)).add(variant('b', 1999));
+    const priced = priceCart(cart, { priceLevel: 2, levelName: 'Wholesale', discountBps: 1000, prices: { a: 8000 } });
+    expect(priced.lines.map((l) => [l.priceMinor, l.onLevel, l.customerDiscountMinor])).toEqual([
+      [8000, true, 800],
+      [1999, false, 400], // 10% of 39.98 = 3.998, rounded half up
+    ]);
+    expect(priced).toMatchObject({ subtotalMinor: 11998, customerDiscountMinor: 1200 });
+    expect(priceCart(cart, null)).toMatchObject({ subtotalMinor: 13998, customerDiscountMinor: 0 });
   });
 });
