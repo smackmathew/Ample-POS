@@ -31,7 +31,9 @@ export class Cart {
   /** Zero or less removes the line. */
   setQuantity(variantId: string, quantity: number): Cart {
     const q = Math.min(10_000, Math.floor(quantity));
-    return new Cart(q > 0 ? this.lines.map((l) => (l.variantId === variantId ? { ...l, quantity: q } : l)) : this.lines.filter((l) => l.variantId !== variantId));
+    return new Cart(
+      q > 0 ? this.lines.map((l) => (l.variantId === variantId ? { ...l, quantity: q } : l)) : this.lines.filter((l) => l.variantId !== variantId),
+    );
   }
 
   get itemCount(): number {
@@ -57,14 +59,24 @@ export interface RegisterSession {
 export interface RegisterSummary extends RegisterSession {
   locationName: string;
   countedCashMinor: number | null;
-  totals: { salesCount: number; grossMinor: number; cashMinor: number; cardMinor: number; giftCardMinor?: number; cashRefundsMinor: number; expectedCashMinor: number | null };
+  totals: {
+    salesCount: number;
+    grossMinor: number;
+    cashMinor: number;
+    cardMinor: number;
+    giftCardMinor?: number;
+    storeCreditMinor?: number;
+    chargeMinor?: number;
+    cashRefundsMinor: number;
+    expectedCashMinor: number | null;
+  };
   /** Counted minus expected, once closed. */
   varianceMinor: number | null;
 }
 
 export interface SalePayment {
   id: string;
-  method: 'cash' | 'card' | 'gift_card';
+  method: 'cash' | 'card' | 'gift_card' | 'store_credit' | 'charge';
   status: 'pending' | 'succeeded' | 'canceled' | 'failed';
   amountMinor: number;
   tenderedMinor: number | null;
@@ -86,9 +98,9 @@ export interface Sale {
   paidMinor: number;
   pendingMinor: number;
   dueMinor: number;
-  lines: { id: string; description: string; quantity: number; unitPriceMinor: number; totalMinor: number }[];
+  lines: { id: string; kind?: 'item' | 'gift_card' | 'account_payment'; description: string; quantity: number; unitPriceMinor: number; totalMinor: number }[];
   payments: SalePayment[];
-  customer: Customer | null;
+  customer: SaleCustomer | null;
   /** Money off from a loyalty reward (part of discountMinor), and the points it cost. */
   rewardMinor: number;
   rewardPoints: number;
@@ -109,6 +121,26 @@ export interface SaleLoyalty {
 export function rewardsUsable(sale: Pick<Sale, 'subtotalMinor' | 'discountMinor' | 'loyalty'>): number {
   if (!sale.loyalty) return 0;
   return Math.max(0, Math.min(sale.loyalty.rewardsAvailable, Math.floor((sale.subtotalMinor - sale.discountMinor) / sale.loyalty.rewardValueMinor)));
+}
+
+/** The sale's customer, with what they can pay from: store credit, and room left on a charge account (none without a limit). */
+export interface SaleCustomer extends Customer {
+  chargeLimitMinor?: number | null;
+  accounts?: { storeCreditMinor: number; chargeMinor: number };
+}
+
+/** How much of `dueMinor` the customer's store credit can cover. */
+export function storeCreditUsable(sale: Pick<Sale, 'customer' | 'dueMinor'>): number {
+  return Math.max(0, Math.min(sale.dueMinor, sale.customer?.accounts?.storeCreditMinor ?? 0));
+}
+
+/** How much can still be charged to the customer's account, or null when they don't have one. */
+export function chargeRoom(sale: Pick<Sale, 'customer' | 'lines'>): number | null {
+  const c = sale.customer;
+  if (!c || c.chargeLimitMinor == null || !c.accounts) return null;
+  // A payment on account can't be charged to the account it pays.
+  if (sale.lines.some((l) => l.kind === 'account_payment')) return null;
+  return Math.max(0, c.chargeLimitMinor - c.accounts.chargeMinor);
 }
 
 /** A customer as the register sees them. */
@@ -265,6 +297,12 @@ export class Checkout {
     return (await this.api.post<PaymentResponse>(`/sales/${saleId}/payments`, { id: paymentId, method: 'gift_card', code })).sale;
   }
 
+  /** Pays from the sale's customer's store credit (`store_credit`) or charges it to their account (`charge`); up to what's due when no amount is given. */
+  async payFromAccount(saleId: string, method: 'store_credit' | 'charge', amountMinor?: number, paymentId = this.newId()): Promise<Sale> {
+    return (await this.api.post<PaymentResponse>(`/sales/${saleId}/payments`, { id: paymentId, method, amountMinor })).sale;
+  }
+
+  /** Cancels a gift card, store credit or charge payment on an open sale: the money goes back where it came from. */
   undoGiftCard(saleId: string, paymentId: string): Promise<Sale> {
     return this.api.post(`/sales/${saleId}/payments/${paymentId}/cancel`);
   }

@@ -36,7 +36,7 @@ export interface Receipt {
   taxMinor: number;
   totalMinor: number;
   payments: {
-    method: 'cash' | 'card' | 'gift_card';
+    method: 'cash' | 'card' | 'gift_card' | 'store_credit' | 'charge';
     amountMinor: number;
     tenderedMinor: number | null;
     changeMinor: number | null;
@@ -44,6 +44,8 @@ export interface Receipt {
     giftCard?: { last4: string; balanceMinor: number } | null;
   }[];
   refunds: { createdAt: string; amountMinor: number; reason: string | null }[];
+  /** The customer's balances after this sale, when it used their store credit or charge account (or paid on it). */
+  account?: { storeCreditMinor: number | null; chargeMinor: number | null } | null;
 }
 
 export function formatReceiptMoney(minor: number, currency: string): string {
@@ -51,7 +53,9 @@ export function formatReceiptMoney(minor: number, currency: string): string {
 }
 
 export function formatReceiptTime(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
+  return new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(
+    new Date(iso),
+  );
 }
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -74,8 +78,9 @@ function receiptRows(r: Receipt) {
     left: `${l.quantity} × ${l.description}`,
     right: money(l.totalMinor),
     note:
-      [l.quantity > 1 ? `${money(l.unitPriceMinor)} each` : null, l.discountMinor > 0 ? `${money(l.discountMinor)} off` : null, l.detail ?? null].filter(Boolean).join(' · ') ||
-      null,
+      [l.quantity > 1 ? `${money(l.unitPriceMinor)} each` : null, l.discountMinor > 0 ? `${money(l.discountMinor)} off` : null, l.detail ?? null]
+        .filter(Boolean)
+        .join(' · ') || null,
   }));
   // Lines are shown after their discounts, so the subtotal is too: everything adds up.
   const reward = r.rewardMinor ?? 0;
@@ -87,17 +92,20 @@ function receiptRows(r: Receipt) {
   ];
   const payments = r.payments.flatMap((p) =>
     p.method === 'cash'
-      ? [
-          { left: 'Cash', right: money(p.tenderedMinor ?? p.amountMinor) },
-          ...(p.changeMinor ? [{ left: 'Change', right: money(p.changeMinor) }] : []),
-        ]
+      ? [{ left: 'Cash', right: money(p.tenderedMinor ?? p.amountMinor) }, ...(p.changeMinor ? [{ left: 'Change', right: money(p.changeMinor) }] : [])]
       : p.method === 'gift_card'
         ? [
             { left: `Gift card ••••${p.giftCard?.last4 ?? ''}`, right: money(p.amountMinor) },
             ...(p.giftCard ? [{ left: `Left on gift card ••••${p.giftCard.last4}`, right: money(p.giftCard.balanceMinor) }] : []),
           ]
-        : [{ left: 'Card', right: money(p.amountMinor) }],
+        : p.method === 'store_credit'
+          ? [{ left: 'Store credit', right: money(p.amountMinor) }]
+          : p.method === 'charge'
+            ? [{ left: 'Charged to account', right: money(p.amountMinor) }]
+            : [{ left: 'Card', right: money(p.amountMinor) }],
   );
+  if (r.account?.storeCreditMinor != null) payments.push({ left: 'Store credit left', right: money(r.account.storeCreditMinor) });
+  if (r.account?.chargeMinor != null) payments.push({ left: 'Account balance owed', right: money(r.account.chargeMinor) });
   const refunds = r.refunds.map((f) => ({
     left: `Refund ${formatReceiptTime(f.createdAt, r.location.timezone)}${f.reason ? ` (${f.reason})` : ''}`,
     right: `−${money(f.amountMinor)}`,
@@ -108,9 +116,7 @@ function receiptRows(r: Receipt) {
     r.loyalty ? `${r.loyalty.earned > 0 ? `You earned ${points(r.loyalty.earned)}. ` : ''}Balance: ${points(r.loyalty.balance)}` : null,
     r.business.footer,
     r.business.website,
-  ].filter(
-    (l): l is string => Boolean(l),
-  );
+  ].filter((l): l is string => Boolean(l));
   return { header, meta, items, totals, payments, refunds, footer };
 }
 
@@ -120,8 +126,7 @@ function receiptRows(r: Receipt) {
  */
 export function receiptHtml(r: Receipt, options: { title?: string } = {}): string {
   const rows = receiptRows(r);
-  const row = (left: string, right: string, cls = '') =>
-    `<tr class="${cls}"><td>${escape(left)}</td><td class="r">${escape(right)}</td></tr>`;
+  const row = (left: string, right: string, cls = '') => `<tr class="${cls}"><td>${escape(left)}</td><td class="r">${escape(right)}</td></tr>`;
   const voided = r.status === 'voided' ? '<p class="void">VOIDED — not a valid receipt</p>' : '';
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -143,7 +148,10 @@ export function receiptHtml(r: Receipt, options: { title?: string } = {}): strin
   .void { text-align: center; font-weight: 700; border: 2px solid #111; padding: 4px; margin: 6px 0; }
 </style></head>
 <body><div class="receipt">
-<div class="c"><h1>${escape(rows.header[0] ?? '')}</h1>${rows.header.slice(1).map((l) => `<p class="muted">${escape(l)}</p>`).join('')}</div>
+<div class="c"><h1>${escape(rows.header[0] ?? '')}</h1>${rows.header
+    .slice(1)
+    .map((l) => `<p class="muted">${escape(l)}</p>`)
+    .join('')}</div>
 <hr><div class="c">${rows.meta.map((l) => `<p>${escape(l)}</p>`).join('')}</div>${voided}<hr>
 <table>${rows.items.map((i) => row(i.left, i.right) + (i.note ? `<tr class="note"><td colspan="2">${escape(i.note)}</td></tr>` : '')).join('')}</table>
 <hr><table>${rows.totals.map((t) => row(t.left, t.right, t.strong ? 'strong' : '')).join('')}</table>

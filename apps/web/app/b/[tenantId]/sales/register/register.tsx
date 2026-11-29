@@ -4,10 +4,22 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from 'react';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { estimateLine } from '@/lib/pricing';
-import type { Sale } from '@/lib/types';
+import { PAYMENT_METHOD_LABELS, type Sale } from '@/lib/types';
 import { emailReceiptToCustomer, type CustomerPick } from '../../customer-actions';
 import { redeemReward, removeReward } from '../../loyalty-actions';
-import { cancelPayment, cardStep, createSale, findProducts, payCash, payGiftCard, startCard, voidSale, type CatalogHit } from '../../sales-actions';
+import {
+  cancelPayment,
+  cardStep,
+  createSale,
+  customerAccounts,
+  findProducts,
+  payCash,
+  payFromAccount,
+  payGiftCard,
+  startCard,
+  voidSale,
+  type CatalogHit,
+} from '../../sales-actions';
 import { CustomerPicker } from '../customer-picker';
 
 interface CartLine extends CatalogHit {
@@ -53,6 +65,10 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
   const [cardForm, setCardForm] = useState<{ amount: string; code: string } | null>(null);
   const [giftCode, setGiftCode] = useState('');
   const [receiptSent, setReceiptSent] = useState(false);
+  // The picked customer's balances, and a payment on their charge account added to the cart.
+  const [owed, setOwed] = useState<{ storeCreditMinor: number; chargeMinor: number; chargeLimitMinor: number | null } | null>(null);
+  const [accountPay, setAccountPay] = useState<number | null>(null);
+  const [accountPayInput, setAccountPayInput] = useState('');
   const [pending, startTransition] = useTransition();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -71,10 +87,23 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
       discount: cart.reduce((n, l) => n + l.discountMinor, 0),
       tax: lines.reduce((n, l) => n + l.taxMinor, 0),
       // Gift cards aren't taxed.
-      total: lines.reduce((n, l) => n + l.totalMinor, 0) + cards.reduce((n, c) => n + c.amountMinor, 0),
+      total: lines.reduce((n, l) => n + l.totalMinor, 0) + cards.reduce((n, c) => n + c.amountMinor, 0) + (accountPay ?? 0),
       cards: cards.reduce((n, c) => n + c.amountMinor, 0),
     };
-  }, [cart, cards, taxRateBps]);
+  }, [cart, cards, accountPay, taxRateBps]);
+
+  // Look up what the customer has on account; a payment on account belongs to them alone.
+  useEffect(() => {
+    setAccountPay(null);
+    setAccountPayInput('');
+    setOwed(null);
+    if (!customer) return;
+    let live = true;
+    customerAccounts(tenantId, customer.id).then((r) => live && r.ok && setOwed(r.data));
+    return () => {
+      live = false;
+    };
+  }, [customer, tenantId]);
 
   const add = (hit: CatalogHit) => {
     setCart((c) => {
@@ -111,6 +140,7 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
           lines: [
             ...cart.map((l) => ({ variantId: l.variantId, quantity: l.quantity, discountMinor: l.discountMinor })),
             ...cards.map((c) => ({ giftCard: { code: c.code.trim() || undefined, amountMinor: c.amountMinor } })),
+            ...(accountPay ? [{ accountPayment: { amountMinor: accountPay } }] : []),
           ],
           customerId: customer?.id ?? null,
         }),
@@ -172,7 +202,16 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
             {receiptSent ? (
               <p className="text-teal-700">Receipt sent to {sale.customer.email}.</p>
             ) : (
-              <button className="btn-secondary" disabled={pending} onClick={() => run(() => emailReceiptToCustomer(tenantId, sale.id), () => setReceiptSent(true))}>
+              <button
+                className="btn-secondary"
+                disabled={pending}
+                onClick={() =>
+                  run(
+                    () => emailReceiptToCustomer(tenantId, sale.id),
+                    () => setReceiptSent(true),
+                  )
+                }
+              >
                 Email receipt to {sale.customer.email}
               </button>
             )}
@@ -218,7 +257,11 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                   <button className="btn" disabled={pending} onClick={() => run(() => cardStep(tenantId, sale.id, pendingCard.id, 'approve'), setSale)}>
                     Simulate approved card
                   </button>
-                  <button className="btn-secondary" disabled={pending} onClick={() => run(() => cardStep(tenantId, sale.id, pendingCard.id, 'decline'), setSale)}>
+                  <button
+                    className="btn-secondary"
+                    disabled={pending}
+                    onClick={() => run(() => cardStep(tenantId, sale.id, pendingCard.id, 'decline'), setSale)}
+                  >
                     Simulate decline
                   </button>
                 </div>
@@ -247,7 +290,14 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
               >
                 <label className="block text-sm font-medium">Cash received</label>
                 <div className="flex gap-2">
-                  <input className="input max-w-40" inputMode="decimal" value={tendered} onChange={(e) => setTendered(e.target.value)} placeholder="0.00" autoFocus />
+                  <input
+                    className="input max-w-40"
+                    inputMode="decimal"
+                    value={tendered}
+                    onChange={(e) => setTendered(e.target.value)}
+                    placeholder="0.00"
+                    autoFocus
+                  />
                   <button className="btn" disabled={pending}>
                     Take cash
                   </button>
@@ -263,7 +313,12 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
               <button
                 className="btn w-full"
                 disabled={pending || sale.dueMinor === 0}
-                onClick={() => run(() => startCard(tenantId, sale.id, crypto.randomUUID(), sale.dueMinor), (r) => setSale(r.sale))}
+                onClick={() =>
+                  run(
+                    () => startCard(tenantId, sale.id, crypto.randomUUID(), sale.dueMinor),
+                    (r) => setSale(r.sale),
+                  )
+                }
               >
                 Charge {money(sale.dueMinor)} to card
               </button>
@@ -288,14 +343,33 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                   </button>
                 </form>
               )}
+              {sale.customer && (
+                <AccountTenders
+                  sale={sale}
+                  money={money}
+                  disabled={pending}
+                  onPay={(method, amount) =>
+                    run(
+                      () => payFromAccount(tenantId, sale.id, crypto.randomUUID(), method, amount),
+                      (r) => setSale(r.sale),
+                    )
+                  }
+                />
+              )}
               {sale.payments
-                .filter((p) => p.method === 'gift_card' && p.status === 'succeeded')
+                .filter((p) => ['gift_card', 'store_credit', 'charge'].includes(p.method) && p.status === 'succeeded')
                 .map((p) => (
                   <div key={p.id} className="flex items-center justify-between rounded-md bg-stone-50 px-3 py-2 text-sm">
                     <span>
-                      Gift card ••••{p.giftCard?.last4}: {money(p.amountMinor)} · {money(p.giftCard?.balanceMinor ?? 0)} left
+                      {p.method === 'gift_card'
+                        ? `Gift card ••••${p.giftCard?.last4}: ${money(p.amountMinor)} · ${money(p.giftCard?.balanceMinor ?? 0)} left`
+                        : `${PAYMENT_METHOD_LABELS[p.method]}: ${money(p.amountMinor)}`}
                     </span>
-                    <button className="text-stone-500 hover:underline" disabled={pending} onClick={() => run(() => cancelPayment(tenantId, sale.id, p.id), setSale)}>
+                    <button
+                      className="text-stone-500 hover:underline"
+                      disabled={pending}
+                      onClick={() => run(() => cancelPayment(tenantId, sale.id, p.id), setSale)}
+                    >
                       Undo
                     </button>
                   </div>
@@ -313,7 +387,7 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
             />
           )}
 
-          {sale.payments.every((p) => p.status !== 'succeeded' || p.method === 'gift_card') && !pendingCard && (
+          {sale.payments.every((p) => p.status !== 'succeeded' || ['gift_card', 'store_credit', 'charge'].includes(p.method)) && !pendingCard && (
             <button className="text-sm text-red-700 hover:underline" disabled={pending} onClick={() => run(() => voidSale(tenantId, sale.id), setSale)}>
               Void sale
             </button>
@@ -420,7 +494,22 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                   <td className="text-right tabular-nums">{money(c.amountMinor)}</td>
                 </tr>
               ))}
-              {cart.length === 0 && cards.length === 0 && (
+              {accountPay !== null && (
+                <tr className="border-t border-stone-100">
+                  <td className="py-2">
+                    Payment on account
+                    <div className="text-xs text-stone-500">Comes off what {customer?.name} owes · no tax</div>
+                  </td>
+                  <td>
+                    <button className="text-xs text-stone-500 hover:underline" onClick={() => setAccountPay(null)}>
+                      Remove
+                    </button>
+                  </td>
+                  {canDiscount && <td />}
+                  <td className="text-right tabular-nums">{money(accountPay)}</td>
+                </tr>
+              )}
+              {cart.length === 0 && cards.length === 0 && accountPay === null && (
                 <tr>
                   <td colSpan={4} className="py-6 text-center text-stone-500">
                     Scan or search to add items.
@@ -445,7 +534,14 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
             >
               <label className="text-sm">
                 Amount
-                <input className="input mt-1 w-28" inputMode="decimal" placeholder="25.00" value={cardForm.amount} onChange={(e) => setCardForm({ ...cardForm, amount: e.target.value })} autoFocus />
+                <input
+                  className="input mt-1 w-28"
+                  inputMode="decimal"
+                  placeholder="25.00"
+                  value={cardForm.amount}
+                  onChange={(e) => setCardForm({ ...cardForm, amount: e.target.value })}
+                  autoFocus
+                />
               </label>
               <label className="flex-1 text-sm">
                 Card code <span className="text-stone-400">(printed card or reload; blank for a new code)</span>
@@ -467,14 +563,48 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
         {customers && (
           <div className="border-b border-stone-100 pb-3">
             <CustomerPicker tenantId={tenantId} value={customer} onChange={setCustomer} disabled={pending} />
+            {owed && (owed.storeCreditMinor > 0 || owed.chargeMinor !== 0 || owed.chargeLimitMinor !== null) && (
+              <div className="mt-2 space-y-1 text-xs text-stone-600">
+                {owed.storeCreditMinor > 0 && <p>Store credit: {money(owed.storeCreditMinor)}</p>}
+                {(owed.chargeMinor !== 0 || owed.chargeLimitMinor !== null) && (
+                  <p>
+                    Owes {money(owed.chargeMinor)} on account
+                    {owed.chargeLimitMinor !== null && ` (limit ${money(owed.chargeLimitMinor)})`}
+                  </p>
+                )}
+                {owed.chargeMinor > 0 && accountPay === null && (
+                  <form
+                    className="flex gap-2 pt-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const amount = parseMoney(accountPayInput || (owed.chargeMinor / 100).toFixed(2));
+                      if (!amount || amount > owed.chargeMinor) return setError(`A payment on account can be up to the ${money(owed.chargeMinor)} owed`);
+                      setError('');
+                      setAccountPay(amount);
+                    }}
+                  >
+                    <input
+                      className="input w-28 py-1 text-sm"
+                      inputMode="decimal"
+                      placeholder={(owed.chargeMinor / 100).toFixed(2)}
+                      value={accountPayInput}
+                      onChange={(e) => setAccountPayInput(e.target.value)}
+                      aria-label="Payment on account"
+                    />
+                    <button className="btn-secondary py-1 text-sm">Take payment on account</button>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
         )}
         <Row label="Subtotal" value={money(estimate.subtotal)} />
         {estimate.discount > 0 && <Row label="Discounts" value={`−${money(estimate.discount)}`} />}
         {estimate.cards > 0 && <Row label="Gift cards" value={money(estimate.cards)} />}
+        {accountPay !== null && <Row label="Payment on account" value={money(accountPay)} />}
         <Row label="Tax" value={money(estimate.tax)} />
         <Row label="Total" value={money(estimate.total)} strong />
-        <button className="btn mt-2 w-full py-3 text-base" disabled={(!cart.length && !cards.length) || pending} onClick={charge}>
+        <button className="btn mt-2 w-full py-3 text-base" disabled={(!cart.length && !cards.length && accountPay === null) || pending} onClick={charge}>
           Charge {money(estimate.total)}
         </button>
         {cart.length + cards.length > 0 && (
@@ -483,12 +613,54 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
             onClick={() => {
               setCart([]);
               setCards([]);
+              setAccountPay(null);
             }}
           >
             Clear cart
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Store credit and the charge account, when the sale's customer has them. */
+function AccountTenders({
+  sale,
+  money,
+  disabled,
+  onPay,
+}: {
+  sale: Sale;
+  money: (n: number) => string;
+  disabled: boolean;
+  onPay: (method: 'store_credit' | 'charge', amountMinor: number) => void;
+}) {
+  const c = sale.customer!;
+  const credit = Math.min(sale.dueMinor, c.accounts.storeCreditMinor);
+  // No charging a payment on account to the account it pays.
+  const paysAccount = sale.lines.some((l) => l.kind === 'account_payment');
+  const room = c.chargeLimitMinor === null || paysAccount ? null : Math.max(0, c.chargeLimitMinor - c.accounts.chargeMinor);
+  const charge = room === null ? 0 : Math.min(sale.dueMinor, room);
+  if (sale.dueMinor === 0 || (credit <= 0 && room === null)) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {credit > 0 && (
+        <button className="btn-secondary" disabled={disabled} onClick={() => onPay('store_credit', credit)}>
+          Use {money(credit)} store credit
+          <span className="ml-1 text-xs text-stone-500">of {money(c.accounts.storeCreditMinor)}</span>
+        </button>
+      )}
+      {room !== null && (
+        <button
+          className="btn-secondary"
+          disabled={disabled || charge <= 0}
+          onClick={() => onPay('charge', charge)}
+          title={`${money(room)} left under their limit`}
+        >
+          {charge > 0 ? `Charge ${money(charge)} to ${c.name.split(/\s+/)[0]}’s account` : `${c.name.split(/\s+/)[0]} is at their account limit`}
+        </button>
+      )}
     </div>
   );
 }
@@ -524,7 +696,13 @@ function SaleTotals({ sale, money }: { sale: Sale; money: (n: number) => string 
         .map((p) => (
           <Row
             key={p.id}
-            label={p.method === 'cash' ? `Cash (tendered ${money(p.tenderedMinor ?? p.amountMinor)})` : p.method === 'gift_card' ? `Gift card ••••${p.giftCard?.last4 ?? ''}` : 'Card'}
+            label={
+              p.method === 'cash'
+                ? `Cash (tendered ${money(p.tenderedMinor ?? p.amountMinor)})`
+                : p.method === 'gift_card'
+                  ? `Gift card ••••${p.giftCard?.last4 ?? ''}`
+                  : PAYMENT_METHOD_LABELS[p.method]
+            }
             value={money(p.amountMinor)}
           />
         ))}

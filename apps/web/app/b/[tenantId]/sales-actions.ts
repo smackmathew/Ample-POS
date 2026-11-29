@@ -39,10 +39,9 @@ export async function findProducts(tenantId: string, query: string): Promise<Res
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
-    const { products } = await api<{ products: { name: string; variants: { id: string; name: string; sku: string | null; priceMinor: number; status: string }[] }[] }>(
-      `/catalog/products?search=${encodeURIComponent(q)}&limit=20`,
-      { tenantId },
-    );
+    const { products } = await api<{
+      products: { name: string; variants: { id: string; name: string; sku: string | null; priceMinor: number; status: string }[] }[];
+    }>(`/catalog/products?search=${encodeURIComponent(q)}&limit=20`, { tenantId });
     return products.flatMap((p) =>
       p.variants
         .filter((v) => v.status === 'active')
@@ -56,7 +55,11 @@ export async function createSale(
   input: {
     id: string;
     registerSessionId: string;
-    lines: ({ variantId: string; quantity: number; discountMinor: number } | { giftCard: { code?: string; amountMinor: number } })[];
+    lines: (
+      | { variantId: string; quantity: number; discountMinor: number }
+      | { giftCard: { code?: string; amountMinor: number } }
+      | { accountPayment: { amountMinor: number } }
+    )[];
     customerId?: string | null;
   },
 ): Promise<Result<Sale>> {
@@ -75,6 +78,30 @@ export async function startCard(tenantId: string, saleId: string, paymentId: str
 
 export async function payGiftCard(tenantId: string, saleId: string, paymentId: string, code: string): Promise<Result<PaymentResult>> {
   return call(() => api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method: 'gift_card', code } }));
+}
+
+/** Store credit, or a charge to the sale's customer's account. */
+export async function payFromAccount(
+  tenantId: string,
+  saleId: string,
+  paymentId: string,
+  method: 'store_credit' | 'charge',
+  amountMinor?: number,
+): Promise<Result<PaymentResult>> {
+  return call(() => api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method, amountMinor } }));
+}
+
+/** A customer's store credit and charge account, for the register. */
+export async function customerAccounts(
+  tenantId: string,
+  customerId: string,
+): Promise<Result<{ storeCreditMinor: number; chargeMinor: number; chargeLimitMinor: number | null }>> {
+  return call(async () => {
+    const c = await api<{ accounts: { storeCreditMinor: number; chargeMinor: number }; chargeLimitMinor: number | null }>(`/customers/${customerId}`, {
+      tenantId,
+    });
+    return { ...c.accounts, chargeLimitMinor: c.chargeLimitMinor };
+  });
 }
 
 export async function cancelPayment(tenantId: string, saleId: string, paymentId: string): Promise<Result<Sale>> {

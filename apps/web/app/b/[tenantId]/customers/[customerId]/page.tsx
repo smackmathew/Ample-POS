@@ -70,7 +70,15 @@ export default async function CustomerPage({ params }: { params: Promise<{ tenan
                     <tr key={e.id} className="border-t border-stone-100">
                       <td className="py-1.5 text-stone-500">{formatDate(e.createdAt, tz)}</td>
                       <td>
-                        {e.account === 'store_credit' ? 'Store credit' : 'Charge account'}: {e.note}
+                        {e.account === 'store_credit' ? 'Store credit' : 'Charge account'}: {accountEntryLabel(e)}
+                        {e.saleId && (
+                          <>
+                            {' '}
+                            <Link href={`/b/${tenantId}/sales/${e.saleId}`} className="text-brand hover:underline">
+                              {e.receiptNumber ? `#${e.receiptNumber}` : 'sale'}
+                            </Link>
+                          </>
+                        )}
                         {e.by && <span className="text-stone-500"> · {e.by}</span>}
                       </td>
                       <td className={`text-right tabular-nums ${e.amountMinor < 0 ? 'text-red-700' : 'text-teal-700'}`}>
@@ -95,8 +103,8 @@ export default async function CustomerPage({ params }: { params: Promise<{ tenan
                   <button className="btn-secondary">Adjust charge account</button>
                 </ActionForm>
                 <p className="text-xs text-stone-500">
-                  Positive gives store credit or adds to what they owe; negative takes credit away or records a payment. Using these at the register is coming
-                  next.
+                  Positive gives store credit or adds to what they owe; negative takes credit away or records a payment made elsewhere (a check by mail). At the
+                  register, they can pay with store credit, charge to their account, or pay on account.
                 </p>
               </div>
             )}
@@ -325,4 +333,11 @@ function Stat({ label, value }: { label: string; value: string }) {
       <dd className="text-lg font-semibold tabular-nums">{value}</dd>
     </div>
   );
+}
+
+function accountEntryLabel(e: Customer['accountEntries'][number]): string {
+  if (e.kind === 'sale') return e.account === 'store_credit' ? 'Used on sale' : 'Charged on sale';
+  if (e.kind === 'payment') return 'Payment on account';
+  if (e.kind === 'refund') return e.note ?? (e.account === 'store_credit' ? 'Credit returned' : 'Charge taken off');
+  return e.note ?? 'Adjusted';
 }

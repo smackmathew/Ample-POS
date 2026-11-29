@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { schema } from '@pos/db';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql, ne } from 'drizzle-orm';
 import { Db } from '../core/database';
 import { currentTenant, currentUserId } from '../core/request-context';
 import { pointsFor } from '../sales/pricing';
@@ -34,7 +34,11 @@ export class LoyaltyService {
 
   async program(): Promise<Program> {
     const [row] = await this.db.tx
-      .select({ pointsPerDollar: schema.loyaltyPrograms.pointsPerDollar, rewardPoints: schema.loyaltyPrograms.rewardPoints, rewardValueMinor: schema.loyaltyPrograms.rewardValueMinor })
+      .select({
+        pointsPerDollar: schema.loyaltyPrograms.pointsPerDollar,
+        rewardPoints: schema.loyaltyPrograms.rewardPoints,
+        rewardValueMinor: schema.loyaltyPrograms.rewardValueMinor,
+      })
       .from(schema.loyaltyPrograms);
     return row ?? DEFAULT_PROGRAM;
   }
@@ -106,11 +110,11 @@ export class LoyaltyService {
     const program = await this.program();
     const desired = new Map<string, number>();
     if (sale.status === 'completed' && sale.customerId && sale.totalMinor > 0) {
-      // Buying a gift card doesn't earn points; spending it later does.
+      // Buying a gift card or paying on account doesn't earn points; spending is what earns.
       const [cards] = await this.db.tx
         .select({ total: sql<number>`coalesce(sum(${schema.saleLines.totalMinor}), 0)`.mapWith(Number) })
         .from(schema.saleLines)
-        .where(and(eq(schema.saleLines.saleId, sale.id), eq(schema.saleLines.kind, 'gift_card')));
+        .where(and(eq(schema.saleLines.saleId, sale.id), ne(schema.saleLines.kind, 'item')));
       const preTax = sale.totalMinor - sale.taxMinor - (cards?.total ?? 0);
       const kept = Math.max(0, sale.totalMinor - refundedMinor);
       const base = Number((BigInt(preTax) * BigInt(kept)) / BigInt(sale.totalMinor));

@@ -333,8 +333,8 @@ export const saleLines = pgTable('sale_lines', {
   tenantId: uuid('tenant_id').notNull(),
   saleId: uuid('sale_id').notNull(),
   position: integer('position').notNull(),
-  /** item: a product. gift_card: selling (or reloading) a gift card, with no product. */
-  kind: text('kind', { enum: ['item', 'gift_card'] })
+  /** item: a product. gift_card: selling (or reloading) a gift card. account_payment: a payment on the customer's charge account. Neither has a product. */
+  kind: text('kind', { enum: ['item', 'gift_card', 'account_payment'] })
     .notNull()
     .default('item'),
   variantId: uuid('variant_id'),
@@ -354,15 +354,20 @@ export const saleLines = pgTable('sale_lines', {
 export const PAYMENT_STATUSES = ['pending', 'succeeded', 'failed', 'canceled'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
+export const PAYMENT_METHODS = ['cash', 'card', 'gift_card', 'store_credit', 'charge'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
 export const payments = pgTable('payments', {
   id: uuid('id').primaryKey(),
   tenantId: uuid('tenant_id').notNull(),
   saleId: uuid('sale_id').notNull(),
-  method: text('method', { enum: ['cash', 'card', 'gift_card'] }).notNull(),
+  method: text('method', { enum: PAYMENT_METHODS }).notNull(),
   status: text('status', { enum: PAYMENT_STATUSES }).notNull(),
   amountMinor: money('amount_minor').notNull(),
   tenderedMinor: money('tendered_minor'),
   giftCardId: uuid('gift_card_id'),
+  /** Store credit and charge: the customer whose account paid (null only if they were deleted since). */
+  customerId: uuid('customer_id'),
   /** The Stripe account that took a card payment (null: the platform's own account, or simulated). */
   providerAccount: text('provider_account'),
   changeMinor: money('change_minor'),
@@ -922,7 +927,19 @@ export const importBatchItems = pgTable('import_batch_items', {
   tenantId: uuid('tenant_id').notNull(),
   batchId: uuid('batch_id').notNull(),
   entityType: text('entity_type', {
-    enum: ['product', 'variant', 'barcode', 'customer', 'supplier', 'gift_card', 'loyalty', 'customer_account', 'variant_price', 'supplier_product', 'reorder_point'],
+    enum: [
+      'product',
+      'variant',
+      'barcode',
+      'customer',
+      'supplier',
+      'gift_card',
+      'loyalty',
+      'customer_account',
+      'variant_price',
+      'supplier_product',
+      'reorder_point',
+    ],
   }).notNull(),
   entityId: text('entity_id').notNull(),
   action: text('action', { enum: ['created', 'updated'] }).notNull(),
@@ -992,8 +1009,12 @@ export const customerAccountEntries = pgTable('customer_account_entries', {
   tenantId: uuid('tenant_id').notNull(),
   customerId: uuid('customer_id').notNull(),
   account: text('account', { enum: CUSTOMER_ACCOUNTS }).notNull(),
-  kind: text('kind', { enum: ['adjust'] }).notNull(),
+  /** adjust: by hand or import. sale: used to pay. refund: given back. payment: paid on account. */
+  kind: text('kind', { enum: ['adjust', 'sale', 'refund', 'payment'] }).notNull(),
   amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  saleId: uuid('sale_id'),
+  paymentId: uuid('payment_id'),
+  refundId: uuid('refund_id'),
   note: text('note'),
   createdBy: uuid('created_by'),
   createdAt: createdAt(),

@@ -47,11 +47,15 @@ export default async function RegistersPage({ params }: { params: Promise<{ tena
                 <td className="text-right tabular-nums">
                   {money(s.totals.cardMinor)}
                   {s.totals.giftCardMinor > 0 && <div className="text-xs text-stone-500">+ {money(s.totals.giftCardMinor)} gift cards</div>}
+                  {s.totals.storeCreditMinor > 0 && <div className="text-xs text-stone-500">+ {money(s.totals.storeCreditMinor)} store credit</div>}
+                  {s.totals.chargeMinor > 0 && <div className="text-xs text-stone-500">+ {money(s.totals.chargeMinor)} charged to accounts</div>}
                 </td>
                 <td className="text-right tabular-nums">{money(s.totals.cashMinor - s.totals.cashRefundsMinor)}</td>
                 <td className="text-right tabular-nums">{money(s.totals.expectedCashMinor)}</td>
                 <td className="text-right tabular-nums">{money(s.countedCashMinor)}</td>
-                <td className={`text-right font-medium tabular-nums ${s.varianceMinor && s.varianceMinor < 0 ? 'text-red-700' : s.varianceMinor ? 'text-teal-700' : ''}`}>
+                <td
+                  className={`text-right font-medium tabular-nums ${s.varianceMinor && s.varianceMinor < 0 ? 'text-red-700' : s.varianceMinor ? 'text-teal-700' : ''}`}
+                >
                   {s.varianceMinor === null ? '—' : `${s.varianceMinor > 0 ? '+' : ''}${money(s.varianceMinor)}`}
                 </td>
               </tr>

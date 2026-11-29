@@ -1,3 +1,4 @@
+import type { PaymentMethod } from '@pos/db';
 // Money math for sales and refunds. Everything is integer minor units;
 // products use BigInt so large amounts times rates cannot lose precision.
 
@@ -64,13 +65,16 @@ export function refundAmountForLine(
 
 export interface RefundablePayment {
   id: string;
-  method: 'cash' | 'card' | 'gift_card';
+  method: PaymentMethod;
   /** Succeeded amount minus what earlier refunds already took from it. */
   refundableMinor: number;
 }
 
 /** Spreads a refund across the original payments, most recent first. */
-export function allocateRefund(amountMinor: number, payments: RefundablePayment[]): { paymentId: string; method: RefundablePayment['method']; amountMinor: number }[] {
+export function allocateRefund(
+  amountMinor: number,
+  payments: RefundablePayment[],
+): { paymentId: string; method: RefundablePayment['method']; amountMinor: number }[] {
   let left = amountMinor;
   const out: { paymentId: string; method: RefundablePayment['method']; amountMinor: number }[] = [];
   for (const p of [...payments].reverse()) {
@@ -94,12 +98,10 @@ export function allocateProportionally(amountMinor: number, weights: number[]): 
   const total = weights.reduce((a, b) => a + b, 0);
   if (amountMinor < 0 || amountMinor > total) throw new RangeError('Amount must be between zero and the total');
   if (amountMinor === 0) return weights.map(() => 0);
-  const exact = weights.map((w) => (BigInt(w) * BigInt(amountMinor)));
+  const exact = weights.map((w) => BigInt(w) * BigInt(amountMinor));
   const shares = exact.map((e) => Number(e / BigInt(total)));
   let left = amountMinor - shares.reduce((a, b) => a + b, 0);
-  const order = exact
-    .map((e, i) => ({ i, rem: e % BigInt(total) }))
-    .sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
+  const order = exact.map((e, i) => ({ i, rem: e % BigInt(total) })).sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
   for (const { i } of order) {
     if (left === 0) break;
     if (shares[i]! < weights[i]!) {

@@ -76,7 +76,14 @@ describe('customers', () => {
     await sell(owner); // walk-in
 
     const sale = (await owner.get(`/sales/${first.id}`).expect(200)).body;
-    expect(sale.customer).toEqual({ id: ana.id, name: 'Ana', email: 'ana@example.com', phone: null });
+    expect(sale.customer).toEqual({
+      id: ana.id,
+      name: 'Ana',
+      email: 'ana@example.com',
+      phone: null,
+      chargeLimitMinor: null,
+      accounts: { storeCreditMinor: 0, chargeMinor: 0 },
+    });
     const listed = (await owner.get('/sales').expect(200)).body.sales;
     expect(listed.filter((s: { customerName: string | null }) => s.customerName === 'Ana')).toHaveLength(2);
 
