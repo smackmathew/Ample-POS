@@ -9,7 +9,11 @@ export function ToolRow({ companyId, tool, price }: { companyId: string; tool: C
   const [error, setError] = useState('');
   const [pending, startTransition] = useTransition();
   // Show the change at once; it settles to the saved state (or back, on an error).
-  const [shown, show] = useOptimistic(tool, (t, c: { enabled?: boolean; comped?: boolean; blocked?: boolean }) => ({ ...t, ...c, ...(c.blocked ? { enabled: false } : {}) }));
+  const [shown, show] = useOptimistic(tool, (t, c: { enabled?: boolean; comped?: boolean; blocked?: boolean }) => ({
+    ...t,
+    ...c,
+    ...(c.blocked ? { enabled: false } : {}),
+  }));
   const change = (c: { enabled?: boolean; comped?: boolean; blocked?: boolean }) =>
     startTransition(async () => {
       setError('');

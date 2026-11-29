@@ -14,18 +14,21 @@ import {
   startSupportView,
   suspendCompany,
 } from '../../actions';
+import type { Me } from '@/lib/types';
 import { ToolRow } from './tool-row';
 
 export default async function CompanyPage({ params, searchParams }: { params: Promise<{ companyId: string }>; searchParams: Promise<{ before?: string }> }) {
   const { companyId } = await params;
   const { before } = await searchParams;
-  const [c, { transactions, nextBefore }, { entries }] = await Promise.all([
+  const [c, { transactions, nextBefore }, { entries }, me] = await Promise.all([
     api<Company>(`/platform/companies/${companyId}`),
     api<{ transactions: Transaction[]; nextBefore: string | null }>(
       `/platform/companies/${companyId}/transactions?limit=25${before ? `&before=${encodeURIComponent(before)}` : ''}`,
     ),
     api<{ entries: ActivityEntry[] }>(`/platform/activity?tenantId=${companyId}&limit=15`),
+    api<Me>('/me'),
   ]);
+  const membership = me.tenants.find((t) => t.id === companyId);
   const money = (minor: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: c.currency }).format(minor / 100);
 
   return (
@@ -40,7 +43,12 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
             {c.slug} · joined {utc(c.createdAt, false)}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {membership && (
+            <Link href={`/b/${c.id}`} className="btn" title={`You're on this business's team as ${membership.role.name}`}>
+              Open this business
+            </Link>
+          )}
           {c.suspendedAt && <span className="rounded-full bg-red-50 px-2.5 py-1 text-sm font-medium text-red-700">Suspended</span>}
           {c.billing?.standing && <span className={`rounded px-2 py-1 text-sm ${STANDING[c.billing.standing][1]}`}>{STANDING[c.billing.standing][0]}</span>}
         </div>

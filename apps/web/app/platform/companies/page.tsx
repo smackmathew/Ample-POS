@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { MERCHANT, PLAN_NAME, STANDING, usd, utc, type CompanyRow } from '@/lib/platform';
+import type { Me } from '@/lib/types';
 
 const FILTERS = [
   ['all', 'All'],
@@ -15,7 +16,9 @@ const FILTERS = [
 export default async function CompaniesPage({ searchParams }: { searchParams: Promise<{ search?: string; status?: string }> }) {
   const { search = '', status = 'all' } = await searchParams;
   const filter = FILTERS.some(([k]) => k === status) ? status : 'all';
-  const companies = await api<CompanyRow[]>(`/platform/companies?status=${filter}&search=${encodeURIComponent(search)}`);
+  const [companies, me] = await Promise.all([api<CompanyRow[]>(`/platform/companies?status=${filter}&search=${encodeURIComponent(search)}`), api<Me>('/me')]);
+  // Businesses you belong to open straight into their dashboard, with your own role.
+  const mine = new Map(me.tenants.map((t) => [t.id, t.role.name]));
 
   return (
     <div className="max-w-7xl space-y-4">
@@ -62,6 +65,11 @@ export default async function CompaniesPage({ searchParams }: { searchParams: Pr
                     {c.name}
                   </Link>
                   <div className="text-xs text-stone-500">{c.ownerEmail ?? c.slug}</div>
+                  {mine.has(c.id) && (
+                    <Link href={`/b/${c.id}`} className="text-xs font-medium text-brand hover:underline">
+                      Open this business ({mine.get(c.id)}) →
+                    </Link>
+                  )}
                 </td>
                 <td className="px-4 py-2">
                   {c.suspendedAt ? (
