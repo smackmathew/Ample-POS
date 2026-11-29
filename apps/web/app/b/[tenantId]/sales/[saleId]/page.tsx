@@ -50,6 +50,14 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
             ))}
           </tbody>
         </table>
+        {(sale.priceLevel || sale.customerDiscountBps) && (
+          <p className="text-xs text-brand">
+            Priced for {sale.customer?.name ?? 'the customer'}:{' '}
+            {[sale.priceLevel && `price level ${sale.priceLevel}`, sale.customerDiscountBps && `${formatPercent(sale.customerDiscountBps)} customer discount`]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        )}
         <dl className="space-y-1 border-t border-stone-200 pt-2 text-sm">
           <Line label="Subtotal" value={money(sale.subtotalMinor - sale.discountMinor + sale.rewardMinor)} />
           {sale.rewardMinor > 0 && <Line label={`Loyalty reward (${sale.rewardPoints} points)`} value={`−${money(sale.rewardMinor)}`} />}

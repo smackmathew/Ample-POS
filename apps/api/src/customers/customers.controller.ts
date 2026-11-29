@@ -1,12 +1,13 @@
 import { Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { CUSTOMER_ACCOUNTS, schema } from '@pos/db';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { Db } from '../core/database';
 import { RequireModule, RequirePermission } from '../core/decorators';
 import { Events } from '../core/events';
 import { currentTenant, currentUserId } from '../core/request-context';
 import { ZodPipe } from '../core/zod';
+import { ItemDetails } from '../catalog/item-details.service';
 import { CustomerAccounts } from './customer-accounts.service';
 
 /** Lowercased email, or undefined for blank. */
@@ -78,6 +79,14 @@ const stats = {
  * Customers of the business. Anyone who can sell may look customers up and add
  * them at checkout; editing and deleting is for managers.
  */
+const pricingQuery = z.object({
+  variantIds: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.split(',').filter(Boolean) : []))
+    .pipe(z.array(z.string().uuid()).max(500)),
+});
+
 @Controller('customers')
 @RequireModule('customers')
 export class CustomersController {
@@ -85,6 +94,7 @@ export class CustomersController {
     private readonly db: Db,
     private readonly events: Events,
     private readonly accounts: CustomerAccounts,
+    private readonly details: ItemDetails,
   ) {}
 
   /** Search by name, email or phone (any order of words), most recent customers first. */
@@ -129,6 +139,31 @@ export class CustomersController {
       });
     await this.events.record('customer.created', { type: 'customer', id: customer!.id });
     return customer;
+  }
+
+  /**
+   * What these items cost this customer, for the register's cart before the sale is made:
+   * their price level's prices (where an item has one) and their discount %. The sale prices it for real.
+   */
+  @RequirePermission('customers.use')
+  @Get(':id/pricing')
+  async pricing(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(pricingQuery)) q: z.infer<typeof pricingQuery>) {
+    const [c] = await this.db.tx
+      .select({ priceLevel: schema.customers.priceLevel, discountBps: schema.customers.discountBps })
+      .from(schema.customers)
+      .where(eq(schema.customers.id, id));
+    if (!c) throw new NotFoundException('Customer not found');
+    const level = c.priceLevel && c.priceLevel > 1 ? c.priceLevel : null;
+    const prices: Record<string, number> = {};
+    if (level && q.variantIds.length) {
+      const rows = await this.db.tx
+        .select({ variantId: schema.variantPrices.variantId, priceMinor: schema.variantPrices.priceMinor })
+        .from(schema.variantPrices)
+        .where(and(inArray(schema.variantPrices.variantId, q.variantIds), eq(schema.variantPrices.level, level)));
+      for (const r of rows) prices[r.variantId] = r.priceMinor;
+    }
+    const levelName = level ? ((await this.details.levelNames()).find((l) => l.level === level)?.name ?? `Price ${level}`) : null;
+    return { priceLevel: level, levelName, discountBps: c.discountBps || null, prices };
   }
 
   /** A customer with their recent sales. */

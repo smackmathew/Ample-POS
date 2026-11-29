@@ -35,6 +35,12 @@ export function priceLine(line: LineInput, taxRateBps: number): LinePrice {
   };
 }
 
+/** A customer's discount (basis points) on an amount, rounded half up, never more than the amount. */
+export function customerDiscount(amountMinor: number, bps: number | null): number {
+  if (!bps || amountMinor <= 0) return 0;
+  return Math.min(amountMinor, Number(divRoundHalfUp(BigInt(amountMinor) * BigInt(bps), 10_000n)));
+}
+
 export function sumPrices(lines: LinePrice[]): LinePrice {
   return lines.reduce(
     (acc, l) => ({

@@ -13,7 +13,7 @@ import { CardProviders } from '../payments/card-providers';
 import { planSettings } from '../core/plan-settings';
 import { ProviderUnavailableError, type ProviderPayment } from '../payments/provider';
 import { SimulatedCardProvider } from '../payments/simulated.provider';
-import { allocateProportionally, allocateRefund, priceLine, refundAmountForLine, sumPrices } from './pricing';
+import { allocateProportionally, allocateRefund, customerDiscount, priceLine, refundAmountForLine, sumPrices } from './pricing';
 
 type Session = typeof schema.registerSessions.$inferSelect;
 type Sale = typeof schema.sales.$inferSelect;
@@ -325,15 +325,12 @@ export class SalesService {
     const [tenant] = await this.db.tx.select({ currency: schema.tenants.currency }).from(schema.tenants);
     const taxRateBps = location!.taxRateBps;
 
+    // A customer on a price level pays that level's price; their discount % comes off after any cashier discount.
+    const pricing = await this.customerPricing(input.customerId ?? null, variantIds);
     const priced = itemInputs.map(({ line, position }) => {
       const v = byId.get(line.variantId)!;
       try {
-        return {
-          line,
-          v,
-          position,
-          price: priceLine({ unitPriceMinor: v.variant.priceMinor, quantity: line.quantity, discountMinor: line.discountMinor }, taxRateBps),
-        };
+        return { line, v, position, ...this.priceItem(v.variant, line.quantity, line.discountMinor, pricing, taxRateBps) };
       } catch (err) {
         throw new BadRequestException(`${v.productName}: ${(err as Error).message}`);
       }
@@ -357,12 +354,14 @@ export class SalesService {
       taxMinor: totals.taxMinor,
       totalMinor: totals.totalMinor,
       taxRateBps,
+      priceLevel: pricing.priceLevel,
+      customerDiscountBps: pricing.discountBps,
       note: input.note ?? null,
       customerId: input.customerId ?? null,
       createdBy: currentUserId(),
     });
     await this.db.tx.insert(schema.saleLines).values([
-      ...priced.map(({ line, v, position, price }) => ({
+      ...priced.map(({ line, v, position, price, unitPriceMinor, priceLevel, customerDiscountMinor }) => ({
         tenantId: session.tenantId,
         saleId: input.id,
         position,
@@ -370,7 +369,9 @@ export class SalesService {
         description: v.variant.name === 'Default' ? v.productName : `${v.productName} — ${v.variant.name}`,
         sku: v.variant.sku,
         quantity: line.quantity,
-        unitPriceMinor: v.variant.priceMinor,
+        unitPriceMinor,
+        priceLevel,
+        customerDiscountMinor,
         discountMinor: price.discountMinor,
         taxMinor: price.taxMinor,
         totalMinor: price.totalMinor,
@@ -424,6 +425,8 @@ export class SalesService {
         throw new ConflictException('This sale used the customer’s reward points, so its customer can’t change. Take the reward off first.');
       await this.assertNoAccountUse(saleId);
       await this.db.tx.update(schema.sales).set({ customerId }).where(eq(schema.sales.id, saleId));
+      // Before anything is paid, the sale takes the new customer's prices (or the regular ones without a customer).
+      if (sale.status === 'open' && (await this.paidAndPending(saleId)) === 0) await this.repriceForCustomer(sale, customerId);
       await this.events.audit(
         customerId ? 'sale.customer_set' : 'sale.customer_removed',
         { type: 'sale', id: saleId },
@@ -433,6 +436,91 @@ export class SalesService {
       await this.loyalty.syncEarned({ ...sale, customerId }, await this.refundedMinor(saleId));
     }
     return this.getSale(saleId);
+  }
+
+  // Customer pricing -----------------------------------------------------------
+
+  /** The customer's price level and discount, and their level's prices for these variants. */
+  private async customerPricing(customerId: string | null, variantIds: string[]) {
+    const none = { priceLevel: null as number | null, discountBps: null as number | null, levelPrices: new Map<string, number>() };
+    if (!customerId) return none;
+    const [c] = await this.db.tx
+      .select({ priceLevel: schema.customers.priceLevel, discountBps: schema.customers.discountBps })
+      .from(schema.customers)
+      .where(eq(schema.customers.id, customerId));
+    if (!c) return none;
+    const priceLevel = c.priceLevel && c.priceLevel > 1 ? c.priceLevel : null;
+    const levelPrices = new Map<string, number>();
+    if (priceLevel && variantIds.length) {
+      const rows = await this.db.tx
+        .select({ variantId: schema.variantPrices.variantId, priceMinor: schema.variantPrices.priceMinor })
+        .from(schema.variantPrices)
+        .where(and(inArray(schema.variantPrices.variantId, variantIds), eq(schema.variantPrices.level, priceLevel)));
+      for (const r of rows) levelPrices.set(r.variantId, r.priceMinor);
+    }
+    return { priceLevel, discountBps: c.discountBps || null, levelPrices };
+  }
+
+  /** One item line at the customer's prices. `manualDiscountMinor` is what the cashier took off. */
+  private priceItem(
+    variant: { id: string; priceMinor: number },
+    quantity: number,
+    manualDiscountMinor: number,
+    pricing: Awaited<ReturnType<SalesService['customerPricing']>>,
+    taxRateBps: number,
+  ) {
+    const levelPrice = pricing.levelPrices.get(variant.id);
+    const unitPriceMinor = levelPrice ?? variant.priceMinor;
+    const gross = unitPriceMinor * quantity;
+    if (manualDiscountMinor > gross) throw new RangeError('Discount must be between zero and the line amount');
+    const customerDiscountMinor = customerDiscount(gross - manualDiscountMinor, pricing.discountBps);
+    return {
+      unitPriceMinor,
+      priceLevel: levelPrice !== undefined ? pricing.priceLevel : null,
+      customerDiscountMinor,
+      price: priceLine({ unitPriceMinor, quantity, discountMinor: manualDiscountMinor + customerDiscountMinor }, taxRateBps),
+    };
+  }
+
+  /** Prices an unpaid sale's items again for its (new) customer, keeping the cashier's own discounts. */
+  private async repriceForCustomer(sale: Sale, customerId: string | null) {
+    const lines = await this.db.tx.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, sale.id));
+    const items = lines.filter((l) => l.kind === 'item' && l.variantId);
+    if (!items.length) return;
+    const variants = await this.db.tx
+      .select({ id: schema.productVariants.id, priceMinor: schema.productVariants.priceMinor })
+      .from(schema.productVariants)
+      .where(
+        inArray(
+          schema.productVariants.id,
+          items.map((l) => l.variantId!),
+        ),
+      );
+    const byId = new Map(variants.map((v) => [v.id, v]));
+    const pricing = await this.customerPricing(customerId, [...byId.keys()]);
+    for (const l of items) {
+      const manual = l.discountMinor - l.customerDiscountMinor - l.rewardMinor;
+      const p = this.priceItem(byId.get(l.variantId!)!, l.quantity, manual, pricing, sale.taxRateBps);
+      await this.db.tx
+        .update(schema.saleLines)
+        .set({
+          unitPriceMinor: p.unitPriceMinor,
+          priceLevel: p.priceLevel,
+          customerDiscountMinor: p.customerDiscountMinor,
+          discountMinor: p.price.discountMinor,
+          taxMinor: p.price.taxMinor,
+          totalMinor: p.price.totalMinor,
+        })
+        .where(eq(schema.saleLines.id, l.id));
+    }
+    const after = await this.db.tx.select().from(schema.saleLines).where(eq(schema.saleLines.saleId, sale.id));
+    const totals = sumPrices(
+      after.map((l) => ({ subtotalMinor: l.unitPriceMinor * l.quantity, discountMinor: l.discountMinor, taxMinor: l.taxMinor, totalMinor: l.totalMinor })),
+    );
+    await this.db.tx
+      .update(schema.sales)
+      .set({ ...totals, priceLevel: pricing.priceLevel, customerDiscountBps: pricing.discountBps })
+      .where(eq(schema.sales.id, sale.id));
   }
 
   /** A sale that used a customer's account, or pays on it, stays with that customer. */

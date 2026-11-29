@@ -91,6 +91,19 @@ export async function payFromAccount(
   return call(() => api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method, amountMinor } }));
 }
 
+export interface CustomerPricing {
+  priceLevel: number | null;
+  levelName: string | null;
+  discountBps: number | null;
+  /** Variant id to its price at the customer's level; others are at the regular price. */
+  prices: Record<string, number>;
+}
+
+/** What the cart's items cost this customer: their price level and discount %. */
+export async function customerPricing(tenantId: string, customerId: string, variantIds: string[]): Promise<Result<CustomerPricing>> {
+  return call(() => api<CustomerPricing>(`/customers/${customerId}/pricing?variantIds=${variantIds.join(',')}`, { tenantId }));
+}
+
 /** A customer's store credit and charge account, for the register. */
 export async function customerAccounts(
   tenantId: string,

@@ -283,9 +283,12 @@ export interface SaleLine {
   sku: string | null;
   quantity: number;
   unitPriceMinor: number;
-  /** Includes this line's share of a loyalty reward. */
+  /** Includes this line's share of a loyalty reward and the customer's discount. */
   discountMinor: number;
   rewardMinor: number;
+  customerDiscountMinor: number;
+  /** The customer's price level used for this line; null for the regular price. */
+  priceLevel: number | null;
   taxMinor: number;
   totalMinor: number;
   refundedQuantity: number;
@@ -348,6 +351,9 @@ export interface Sale {
   } | null;
   rewardMinor: number;
   rewardPoints: number;
+  /** The customer's price level and discount % the sale was priced with. */
+  priceLevel: number | null;
+  customerDiscountBps: number | null;
   /** The customer's points; null without a customer or while Loyalty rewards is off. */
   loyalty: (LoyaltyProgram & { balance: number; earnedPoints: number; rewardsAvailable: number }) | null;
 }

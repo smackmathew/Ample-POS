@@ -7,6 +7,12 @@ export function estimateLine(unitPriceMinor: number, quantity: number, discountM
   return { taxMinor: Number(tax), totalMinor: Number(taxable + tax) };
 }
 
+/** The customer's discount on an amount, like the API: basis points, rounded half up. */
+export function estimateCustomerDiscount(amountMinor: number, bps: number | null): number {
+  if (!bps || amountMinor <= 0) return 0;
+  return Math.min(amountMinor, Number((BigInt(amountMinor) * BigInt(bps) * 2n + 10_000n) / 20_000n));
+}
+
 /** "8.25" → 825 basis points; null if not a valid percentage. */
 export function parsePercentToBps(input: string): number | null {
   const m = /^\s*(\d{1,3})(?:\.(\d{1,2}))?\s*%?\s*$/.exec(input);

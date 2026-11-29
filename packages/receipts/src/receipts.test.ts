@@ -116,4 +116,9 @@ describe('receipts', () => {
     expect(text).toMatch(/Store credit left\s+\$0\.00/);
     expect(text).toMatch(/Account balance owed\s+\$148\.70/);
   });
+  it('notes the customer’s price level and discount', () => {
+    const text = receiptText({ ...receipt, pricing: { levelName: 'Wholesale', discountBps: 1000 } });
+    expect(text).toContain('Wholesale prices · 10% customer discount');
+    expect(receiptText({ ...receipt, pricing: { levelName: null, discountBps: 250 } })).toContain('2.50% customer discount');
+  });
 });

@@ -679,6 +679,15 @@ a business's data in from another system, starting with **QuickBooks POS**.
   sale is paid (`kind: 'payment'`) and goes back on if refunded. Receipts show
   the balances left, register totals add store credit and charges, and a
   customer with a balance can't be deleted.
+- **Customer pricing at checkout:** a sale with a customer on a price level
+  charges that level's price for items that have one (others stay at the
+  regular price), and their discount % comes off each item after any discount
+  the cashier gave (`sale_lines.price_level`, `customer_discount_minor`, part of
+  `discount_minor` like a loyalty reward; `sales.price_level`,
+  `customer_discount_bps`). Changing an unpaid sale's customer prices it again,
+  keeping the cashier's discounts; once money is taken, prices stay. The web
+  register previews it (`GET /customers/:id/pricing?variantIds=`), and receipts
+  say "Wholesale prices · 10% customer discount".
 - **Migration Assistant** (`apps/migration-assistant`): a Windows app run on
   the QuickBooks POS computer. It reads items (with level prices, vendor,
   order cost and reorder point), departments, stock, customers (with store

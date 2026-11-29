@@ -10,6 +10,7 @@ import { Mailer } from '../core/mailer';
 import { RateLimiter } from '../core/rate-limit';
 import { ZodPipe } from '../core/zod';
 import { formatCode } from '../gift-cards/gift-cards.service';
+import { ItemDetails } from '../catalog/item-details.service';
 import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { SalesService } from './sales.service';
 
@@ -28,6 +29,7 @@ export class ReceiptsController {
     private readonly limiter: RateLimiter,
     private readonly events: Events,
     private readonly accounts: CustomerAccounts,
+    private readonly details: ItemDetails,
   ) {}
 
   @Get(':id/receipt')
@@ -73,6 +75,7 @@ export class ReceiptsController {
     const paid = sale.payments.filter((p) => p.status === 'succeeded');
     const usedCredit = paid.some((p) => p.method === 'store_credit');
     const usedCharge = paid.some((p) => p.method === 'charge') || sale.lines.some((l) => l.kind === 'account_payment');
+    const levelName = sale.priceLevel ? ((await this.details.levelNames()).find((l) => l.level === sale.priceLevel)?.name ?? null) : null;
     const balances = sale.customerId && (usedCredit || usedCharge) ? await this.accounts.balance(sale.customerId) : null;
     return {
       saleId: sale.id,
@@ -112,6 +115,7 @@ export class ReceiptsController {
           giftCard: p.giftCard ? { last4: p.giftCard.last4, balanceMinor: p.giftCard.balanceMinor } : null,
         })),
       refunds: sale.refunds.map((r) => ({ createdAt: r.createdAt.toISOString(), amountMinor: r.amountMinor, reason: r.reason })),
+      pricing: sale.priceLevel || sale.customerDiscountBps ? { levelName, discountBps: sale.customerDiscountBps } : null,
       account: balances ? { storeCreditMinor: usedCredit ? balances.storeCreditMinor : null, chargeMinor: usedCharge ? balances.chargeMinor : null } : null,
     };
   }
