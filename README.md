@@ -652,9 +652,25 @@ a business's data in from another system, starting with **QuickBooks POS**.
   SKU and to customers by email or name where they match. It counts in
   `/reports/sales` (days, totals with `importedMinor`, top products) and shows
   on the customer page as *Before Ample POS*. Undo deletes the batch's lines.
+- **More QuickBooks POS data:** the item list's Price 2–5, Vendor Name, Order
+  Cost and Reorder Point set the item's level prices (`variant_prices`), its
+  supplier with their cost (`supplier_products`, needs Purchasing; a missing
+  supplier is created) and its reorder point at the chosen location
+  (`reorder_points`). The customer list's Store Credit and Account Balance set
+  the customer's balances (`customer_account_entries`, append-only, set by the
+  difference like loyalty), and Account Limit, Price Level and Discount % their
+  pricing. All of it is undone with the import. Price levels 2–5 can be renamed
+  (`PUT /catalog/price-levels`, Products → *Price level names*); each product's
+  page edits level prices, suppliers and reorder points
+  (`/catalog/variants/:id/{details,prices,suppliers,reorder-points}`); Stock
+  levels shows reorder points and filters to *Low stock only*
+  (`GET /inventory/levels?low=true`); the customer page shows and adjusts store
+  credit and the charge account (`POST /customers/:id/accounts/:account/adjust`).
+  Using these at the register is the next step.
 - **Migration Assistant** (`apps/migration-assistant`): a Windows app run on
-  the QuickBooks POS computer. It reads items, departments, stock, customers,
-  vendors and sales history through the QuickBooks POS SDK and sends them
+  the QuickBooks POS computer. It reads items (with level prices, vendor,
+  order cost and reorder point), departments, stock, customers (with store
+  credit, account balance and pricing), vendors and sales history through the QuickBooks POS SDK and sends them
   through these same imports (as QuickBooks POS columns), so preview, undo and
   the reconciliation report work the same. It pairs with a one-time code
   (Import & export → *Make a pairing code*, `POST
@@ -666,7 +682,8 @@ a business's data in from another system, starting with **QuickBooks POS**.
   the migration*): for each import, what the file said against what Ample POS
   has now, found the same way the import matched them. Items, units on hand,
   inventory value at cost and at retail; customers; suppliers; gift cards and
-  balances owed; loyalty points owed; sales lines, receipts, sales and tax.
+  balances owed; loyalty points owed; store credit and charge account
+  balances; sales lines, receipts, sales and tax.
   Every line that differs (missing, price, cost, on hand, balance, points) is
   listed, and the whole report downloads as CSV. The owner signs it off
   (`POST /migration/sign-off`); the report is kept with the sign-off

@@ -625,6 +625,12 @@ export const customers = pgTable('customers', {
   createdBy: uuid('created_by'),
   createdAt: createdAt(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  /** Price level 1-5 they buy at (null: regular price). Migration 0033. */
+  priceLevel: smallint('price_level'),
+  /** Their standing discount, in basis points (1000 = 10%). */
+  discountBps: integer('discount_bps'),
+  /** How much they may owe on their charge account (null: no charge account limit set). */
+  chargeLimitMinor: bigint('charge_limit_minor', { mode: 'number' }),
 });
 
 export const loyaltyPrograms = pgTable('loyalty_programs', {
@@ -915,7 +921,9 @@ export const importBatchItems = pgTable('import_batch_items', {
   id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
   tenantId: uuid('tenant_id').notNull(),
   batchId: uuid('batch_id').notNull(),
-  entityType: text('entity_type', { enum: ['product', 'variant', 'barcode', 'customer', 'supplier', 'gift_card', 'loyalty'] }).notNull(),
+  entityType: text('entity_type', {
+    enum: ['product', 'variant', 'barcode', 'customer', 'supplier', 'gift_card', 'loyalty', 'customer_account', 'variant_price', 'supplier_product', 'reorder_point'],
+  }).notNull(),
   entityId: text('entity_id').notNull(),
   action: text('action', { enum: ['created', 'updated'] }).notNull(),
   before: jsonb('before').$type<Record<string, unknown> | null>(),
@@ -971,4 +979,55 @@ export const assistantPairings = pgTable('assistant_pairings', {
   apiKeyId: uuid('api_key_id'),
   computer: text('computer'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// QuickBooks POS data (migration 0033) -----------------------------------------------------
+
+export const CUSTOMER_ACCOUNTS = ['store_credit', 'charge'] as const;
+export type CustomerAccount = (typeof CUSTOMER_ACCOUNTS)[number];
+
+/** Store credit (owed to the customer) and charge account (owed by the customer), as ledgers. */
+export const customerAccountEntries = pgTable('customer_account_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  customerId: uuid('customer_id').notNull(),
+  account: text('account', { enum: CUSTOMER_ACCOUNTS }).notNull(),
+  kind: text('kind', { enum: ['adjust'] }).notNull(),
+  amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: createdAt(),
+});
+
+/** Names for price levels 2-5 (level 1 is the regular price). */
+export const priceLevels = pgTable('price_levels', {
+  tenantId: uuid('tenant_id').notNull(),
+  level: smallint('level').notNull(),
+  name: text('name').notNull(),
+});
+
+export const variantPrices = pgTable('variant_prices', {
+  tenantId: uuid('tenant_id').notNull(),
+  variantId: uuid('variant_id').notNull(),
+  level: smallint('level').notNull(),
+  priceMinor: bigint('price_minor', { mode: 'number' }).notNull(),
+});
+
+export const supplierProducts = pgTable('supplier_products', {
+  tenantId: uuid('tenant_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  variantId: uuid('variant_id').notNull(),
+  supplierSku: text('supplier_sku'),
+  costMinor: bigint('cost_minor', { mode: 'number' }),
+  isPrimary: boolean('is_primary').notNull().default(false),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const reorderPoints = pgTable('reorder_points', {
+  tenantId: uuid('tenant_id').notNull(),
+  locationId: uuid('location_id').notNull(),
+  variantId: uuid('variant_id').notNull(),
+  reorderPoint: integer('reorder_point').notNull(),
+  reorderQuantity: integer('reorder_quantity'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

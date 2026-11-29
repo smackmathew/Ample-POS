@@ -2,6 +2,9 @@ import { DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { CatalogController } from './catalog/catalog.controller';
 import { CustomersController } from './customers/customers.controller';
+import { ItemDetailsController } from './catalog/item-details.controller';
+import { ItemDetails } from './catalog/item-details.service';
+import { CustomerAccounts } from './customers/customer-accounts.service';
 import { GiftCardsController } from './gift-cards/gift-cards.controller';
 import { PurchaseOrdersController, SuppliersController } from './purchasing/purchasing.controller';
 import { PurchasingService } from './purchasing/purchasing.service';
@@ -91,6 +94,7 @@ export class AppModule {
         TwoFactorController,
         TenantController,
         CustomersController,
+        ItemDetailsController,
         MerchantController,
         PlatformAdminController,
         PlatformEmailController,
@@ -146,6 +150,8 @@ export class AppModule {
         Events,
         ApiEvents,
         ImportsService,
+        CustomerAccounts,
+        ItemDetails,
         ImportReconciliation,
         WebhookDispatcher,
         { provide: WEBHOOK_FETCH, useFactory: () => safeWebhookFetch(config) },

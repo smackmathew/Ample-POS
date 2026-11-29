@@ -31,13 +31,14 @@ public class LiveTests(ITestOutputHelper output)
         qb.Answers["DepartmentQuery"] = _ => FakeQbpos.Ok("DepartmentQuery", new[] { new XElement("DepartmentRet", new XElement("ListID", "D1"), new XElement("DepartmentName", "Outerwear")) });
         qb.Answers["ItemInventoryQuery"] = _ => FakeQbpos.Ok("ItemInventoryQuery", new[]
         {
-            FakeQbpos.Item("I1", "1001", "Rain Jacket", "Navy", "L", "D1", "129.00", "54.25", "012345678905", "RJ-NAVY-L", "8"),
+            Extras(FakeQbpos.Item("I1", "1001", "Rain Jacket", "Navy", "L", "D1", "129.00", "54.25", "012345678905", "RJ-NAVY-L", "8")),
             FakeQbpos.Item("I2", "1002", "Rain Jacket", "Navy", "M", "D1", "129.00", "54.25", "012345678912", null, "3"),
             FakeQbpos.Item("I3", "1004", "Mug", null, null, "D1", "12.50", "2.10", null, null, "5"),
         });
         qb.Answers["CustomerQuery"] = _ => FakeQbpos.Ok("CustomerQuery", new[]
         {
-            new XElement("CustomerRet", new XElement("ListID", "C1"), new XElement("FirstName", "Ana"), new XElement("LastName", "Lopez"), new XElement("EMail", "ana@example.com")),
+            new XElement("CustomerRet", new XElement("ListID", "C1"), new XElement("FirstName", "Ana"), new XElement("LastName", "Lopez"), new XElement("EMail", "ana@example.com"),
+                new XElement("StoreCredit", "25.00"), new XElement("AccountBalance", "150.00"), new XElement("AccountLimit", "500.00"), new XElement("PriceLevelNumber", "2"), new XElement("CustomerDiscPercent", "10")),
         });
         qb.Answers["VendorQuery"] = _ => FakeQbpos.Ok("VendorQuery", new[] { new XElement("VendorRet", new XElement("ListID", "V1"), new XElement("CompanyName", "Acme Supply")) });
         qb.Answers["SalesReceiptQuery"] = rq => rq.Element("TxnDateRangeFilter")!.Element("FromTxnDate")!.Value.StartsWith("2024-03")
@@ -67,7 +68,17 @@ public class LiveTests(ITestOutputHelper output)
         Assert.Equal(2, uploaded[3].Result!.Created);
         var summary = await ample.ReconciliationAsync();
         output.WriteLine($"Reconciliation: {summary}");
+        Assert.Equal(12, summary.Checks);
         Assert.Equal(summary.Checks, summary.Matching);
         Assert.Equal(0, summary.Differences);
+    }
+
+    private static XElement Extras(XElement item)
+    {
+        item.SetElementValue("Price2", "99.00");
+        item.SetElementValue("VendorListID", "V1");
+        item.SetElementValue("OrderCost", "52.00");
+        item.SetElementValue("ReorderPoint", "4");
+        return item;
     }
 }

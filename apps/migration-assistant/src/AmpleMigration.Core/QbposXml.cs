@@ -87,7 +87,14 @@ public static class QbposXml
         Number(e, "Cost"),
         Text(e, "UPC"),
         Text(e, "ALU"),
-        Number(e, "QuantityOnHand"));
+        Number(e, "QuantityOnHand"))
+    {
+        LevelPrices = new[] { Number(e, "Price2"), Number(e, "Price3"), Number(e, "Price4"), Number(e, "Price5") },
+        VendorListId = Text(e, "VendorListID"),
+        OrderCost = Number(e, "OrderCost"),
+        // One store: ReorderPoint; multi-store companies report each store's (Store01 is the first).
+        ReorderPoint = Number(e, "ReorderPoint") ?? Number(e, "ReorderPointStore01"),
+    };
 
     public static Customer ParseCustomer(XElement e) => new(
         Text(e, "ListID") ?? "",
@@ -96,7 +103,14 @@ public static class QbposXml
         Text(e, "CompanyName"),
         Text(e, "EMail"),
         Text(e, "Phone"),
-        Text(e, "Notes"));
+        Text(e, "Notes"))
+    {
+        StoreCredit = Number(e, "StoreCredit"),
+        AccountBalance = Number(e, "AccountBalance"),
+        AccountLimit = Number(e, "AccountLimit"),
+        PriceLevel = (int?)Number(e, "PriceLevelNumber"),
+        DiscountPercent = Number(e, "CustomerDiscPercent"),
+    };
 
     public static Vendor ParseVendor(XElement e) => new(
         Text(e, "ListID") ?? "",

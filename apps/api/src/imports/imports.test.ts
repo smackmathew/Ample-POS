@@ -69,6 +69,12 @@ describe('QuickBooks POS item export', () => {
       costMinor: 5425,
       barcodes: ['012345678905', 'RJ-NAVY-L'],
       onHand: 8,
+      levelPrices: {},
+      vendor: 'Acme Supply',
+      vendorSku: null,
+      vendorCostMinor: null,
+      reorderPoint: null,
+      reorderQuantity: null,
     });
     expect(jacketM!.data).toMatchObject({ variant: 'Navy / M', barcodes: ['012345678912'], onHand: 3 });
     expect(wrap!.data).toMatchObject({ name: 'Gift wrap', variant: 'Default', costMinor: null, onHand: null });
@@ -78,7 +84,17 @@ describe('QuickBooks POS item export', () => {
   it('reads customer and vendor lists', () => {
     const [h, ...r] = parseCsv('First Name,Last Name,Company,EMail,Phone 1,Notes\nAna,Lopez,,ANA@Example.com,(312) 555-0100,VIP\n,,Harbor Cafe,bad-email,,');
     const out = normalize('customers', h!, r, autoMap('customers', 'qbpos', h!));
-    expect(out[0]!.data).toEqual({ name: 'Ana Lopez', email: 'ana@example.com', phone: '3125550100', note: 'VIP' });
+    expect(out[0]!.data).toEqual({
+      name: 'Ana Lopez',
+      email: 'ana@example.com',
+      phone: '3125550100',
+      note: 'VIP',
+      storeCreditMinor: null,
+      accountBalanceMinor: null,
+      accountLimitMinor: null,
+      priceLevel: null,
+      discountBps: null,
+    });
     expect(out[1]!.data).toMatchObject({ name: 'Harbor Cafe', email: null });
     expect(out[1]!.errors[0]).toMatch(/doesn’t look right/);
     const [vh, ...vr] = parseCsv('Company,First Name,Last Name,EMail,Phone 1\nAcme Supply,Jo,Park,jo@acme.example,555-123-4567');

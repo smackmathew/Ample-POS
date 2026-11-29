@@ -11,8 +11,21 @@ public class ImportFilesTests
         d.Departments.Add(new Department("D1", "Outerwear", "OUT"));
         d.Items.Add(new Item("I3", "1004", "Mug, \"large\"", null, null, null, null, 12.5m, 2.1m, null, null, 5));
         d.Items.Add(new Item("I2", "1002", "Rain Jacket", "Rain jacket", "Navy", "M", "D1", 129m, 54.25m, "012345678912", null, 3));
-        d.Items.Add(new Item("I1", "1001", "Rain Jacket", "Rain jacket", "Navy", "L", "D1", 129m, 54.25m, "012345678905", "RJ-NAVY-L", 8));
-        d.Customers.Add(new Customer("C1", "Ana", "Lopez", null, "ana@example.com", "(312) 555-0199", "VIP"));
+        d.Items.Add(new Item("I1", "1001", "Rain Jacket", "Rain jacket", "Navy", "L", "D1", 129m, 54.25m, "012345678905", "RJ-NAVY-L", 8)
+        {
+            LevelPrices = new decimal?[] { 99m, null, null, 75.5m },
+            VendorListId = "V1",
+            OrderCost = 52m,
+            ReorderPoint = 4,
+        });
+        d.Customers.Add(new Customer("C1", "Ana", "Lopez", null, "ana@example.com", "(312) 555-0199", "VIP")
+        {
+            StoreCredit = 25m,
+            AccountBalance = -20m,
+            AccountLimit = 500m,
+            PriceLevel = 2,
+            DiscountPercent = 10m,
+        });
         d.Vendors.Add(new Vendor("V1", "Acme Supply", "Jo", "Park", "jo@acme.example", "555-123-4567"));
         d.Vendors.Add(new Vendor("V2", null, null, null, null, null));
         d.SalesReceipts.Add(new SalesReceipt("T1", "2001", new DateOnly(2024, 3, 14), "C1", false, false, 20.88m,
@@ -30,10 +43,11 @@ public class ImportFilesTests
         Assert.Equal("products", file.Kind);
         Assert.Equal(3, file.Rows);
         Assert.Equal(
-            "Item Number,Item Name,Item Description,Attribute,Size,Department Name,Regular Price,Average Unit Cost,UPC,Alternate Lookup,Qty 1\r\n" +
-            "1004,\"Mug, \"\"large\"\"\",,,,,12.50,2.10,,,5\r\n" +
-            "1001,Rain Jacket,Rain jacket,Navy,L,Outerwear,129.00,54.25,012345678905,RJ-NAVY-L,8\r\n" +
-            "1002,Rain Jacket,Rain jacket,Navy,M,Outerwear,129.00,54.25,012345678912,,3\r\n",
+            "Item Number,Item Name,Item Description,Attribute,Size,Department Name,Regular Price,Average Unit Cost,UPC,Alternate Lookup,Qty 1," +
+            "Price 2,Price 3,Price 4,Price 5,Vendor Name,Order Cost,Reorder Point\r\n" +
+            "1004,\"Mug, \"\"large\"\"\",,,,,12.50,2.10,,,5,,,,,,,\r\n" +
+            "1001,Rain Jacket,Rain jacket,Navy,L,Outerwear,129.00,54.25,012345678905,RJ-NAVY-L,8,99.00,,,75.50,Acme Supply,52.00,4\r\n" +
+            "1002,Rain Jacket,Rain jacket,Navy,M,Outerwear,129.00,54.25,012345678912,,3,,,,,,,\r\n",
             file.Csv);
     }
 
@@ -52,7 +66,10 @@ public class ImportFilesTests
     [Fact]
     public void Customers_and_vendors()
     {
-        Assert.Equal("First Name,Last Name,Company,EMail,Phone 1,Notes\r\nAna,Lopez,,ana@example.com,(312) 555-0199,VIP\r\n", Assert.Single(ImportFiles.Customers(Data())).Csv);
+        Assert.Equal(
+            "First Name,Last Name,Company,EMail,Phone 1,Notes,Store Credit,Account Balance,Account Limit,Price Level,Discount %\r\n" +
+            "Ana,Lopez,,ana@example.com,(312) 555-0199,VIP,25.00,-20.00,500.00,2,10\r\n",
+            Assert.Single(ImportFiles.Customers(Data())).Csv);
         var vendors = Assert.Single(ImportFiles.Vendors(Data()));
         Assert.Equal(1, vendors.Rows);
         Assert.Contains("Acme Supply,Jo,Park,jo@acme.example,555-123-4567", vendors.Csv);

@@ -1,5 +1,5 @@
 import { Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { schema } from '@pos/db';
+import { CUSTOMER_ACCOUNTS, schema } from '@pos/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { Db } from '../core/database';
@@ -7,6 +7,7 @@ import { RequireModule, RequirePermission } from '../core/decorators';
 import { Events } from '../core/events';
 import { currentTenant, currentUserId } from '../core/request-context';
 import { ZodPipe } from '../core/zod';
+import { CustomerAccounts } from './customer-accounts.service';
 
 /** Lowercased email, or undefined for blank. */
 const email = z
@@ -37,7 +38,25 @@ const customerBody = z.object({
     .optional()
     .transform((v) => v || null),
 });
-const updateBody = customerBody.partial().refine((b) => Object.keys(b).length > 0, 'Change at least one field');
+/** How the customer pays: their price level, standing discount and charge account limit. Managers only. */
+const pricing = {
+  priceLevel: z.number().int().min(1).max(5).nullable().optional(),
+  discountBps: z.number().int().min(0).max(10_000).nullable().optional(),
+  chargeLimitMinor: z.number().int().min(0).max(100_000_000).nullable().optional(),
+};
+const updateBody = customerBody
+  .partial()
+  .extend(pricing)
+  .refine((b) => Object.keys(b).length > 0, 'Change at least one field');
+const adjustBody = z.object({
+  amountMinor: z
+    .number()
+    .int()
+    .min(-100_000_000)
+    .max(100_000_000)
+    .refine((n) => n !== 0, 'Enter an amount other than zero'),
+  note: z.string().trim().min(1, 'Say why, so the history makes sense later').max(300),
+});
 const listQuery = z.object({
   search: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -65,6 +84,7 @@ export class CustomersController {
   constructor(
     private readonly db: Db,
     private readonly events: Events,
+    private readonly accounts: CustomerAccounts,
   ) {}
 
   /** Search by name, email or phone (any order of words), most recent customers first. */
@@ -117,7 +137,18 @@ export class CustomersController {
   async get(@Param('id', ParseUUIDPipe) id: string) {
     const c = schema.customers;
     const [customer] = await this.db.tx
-      .select({ id: c.id, name: c.name, email: c.email, phone: c.phone, note: c.note, createdAt: c.createdAt, ...stats })
+      .select({
+        id: c.id,
+        name: c.name,
+        email: c.email,
+        phone: c.phone,
+        note: c.note,
+        createdAt: c.createdAt,
+        priceLevel: c.priceLevel,
+        discountBps: c.discountBps,
+        chargeLimitMinor: c.chargeLimitMinor,
+        ...stats,
+      })
       .from(c)
       .where(eq(c.id, id));
     if (!customer) throw new NotFoundException('Customer not found');
@@ -155,7 +186,20 @@ export class CustomersController {
       .groupBy(h.soldOn, sql`coalesce(${h.receipt}, ${h.id}::text)`, h.receipt)
       .orderBy(desc(h.soldOn))
       .limit(100);
-    return { ...customer, sales, importedHistory: history };
+    return { ...customer, sales, importedHistory: history, accounts: await this.accounts.balance(id), accountEntries: await this.accounts.history(id, 50) };
+  }
+
+  /** Gives or takes store credit, or changes what they owe on account, with a reason. */
+  @RequirePermission('customers.manage')
+  @Post(':id/accounts/:account/adjust')
+  @HttpCode(200)
+  async adjust(@Param('id', ParseUUIDPipe) id: string, @Param('account') account: string, @Body(new ZodPipe(adjustBody)) body: z.infer<typeof adjustBody>) {
+    if (!(CUSTOMER_ACCOUNTS as readonly string[]).includes(account)) throw new NotFoundException('No such account');
+    const [customer] = await this.db.tx.select({ id: schema.customers.id }).from(schema.customers).where(eq(schema.customers.id, id));
+    if (!customer) throw new NotFoundException('Customer not found');
+    const entry = await this.accounts.adjust({ customerId: id, account: account as (typeof CUSTOMER_ACCOUNTS)[number], amountMinor: body.amountMinor, note: body.note });
+    await this.events.audit('customer.account_adjusted', { type: 'customer', id }, { account, amountMinor: body.amountMinor, note: body.note, entryId: entry.id });
+    return this.accounts.balance(id);
   }
 
   @RequirePermission('customers.manage')

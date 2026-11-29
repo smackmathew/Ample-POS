@@ -19,7 +19,12 @@ public static class ImportFiles
     public static IEnumerable<ImportFile> Items(QbposData data, int maxRows = MaxRows)
     {
         var departments = data.Departments.GroupBy(d => d.ListId).ToDictionary(g => g.Key, g => g.First().Name);
-        var header = new[] { "Item Number", "Item Name", "Item Description", "Attribute", "Size", "Department Name", "Regular Price", "Average Unit Cost", "UPC", "Alternate Lookup", "Qty 1" };
+        var vendors = data.Vendors.GroupBy(v => v.ListId).ToDictionary(g => g.Key, g => g.First());
+        var header = new[]
+        {
+            "Item Number", "Item Name", "Item Description", "Attribute", "Size", "Department Name", "Regular Price", "Average Unit Cost", "UPC", "Alternate Lookup", "Qty 1",
+            "Price 2", "Price 3", "Price 4", "Price 5", "Vendor Name", "Order Cost", "Reorder Point",
+        };
         // Sizes and colours of one item (a matrix) share its name; keep them in the same file so they become one product.
         var groups = data.Items
             .OrderBy(i => i.Name ?? i.Description ?? "", StringComparer.OrdinalIgnoreCase)
@@ -31,16 +36,31 @@ public static class ImportFiles
                 i.ItemNumber, i.Name, i.Description, i.Attribute, i.Size,
                 i.DepartmentListId is { } d && departments.TryGetValue(d, out var name) ? name : null,
                 Money(i.Price), Money(i.Cost), i.Upc, i.Alu, Quantity(i.QuantityOnHand),
+                Money(i.LevelPrices.ElementAtOrDefault(0)), Money(i.LevelPrices.ElementAtOrDefault(1)), Money(i.LevelPrices.ElementAtOrDefault(2)), Money(i.LevelPrices.ElementAtOrDefault(3)),
+                i.VendorListId is { } v && vendors.TryGetValue(v, out var vendor) ? VendorName(vendor) : null,
+                Money(i.OrderCost), Quantity(i.ReorderPoint),
             }).ToList());
         return Split("products", "QuickBooks POS items", header, groups, maxRows);
     }
 
     public static IEnumerable<ImportFile> Customers(QbposData data, int maxRows = MaxRows)
     {
-        var header = new[] { "First Name", "Last Name", "Company", "EMail", "Phone 1", "Notes" };
-        var rows = data.Customers.Select(c => new List<string?[]> { new[] { c.FirstName, c.LastName, c.CompanyName, c.Email, c.Phone, c.Notes } });
+        var header = new[] { "First Name", "Last Name", "Company", "EMail", "Phone 1", "Notes", "Store Credit", "Account Balance", "Account Limit", "Price Level", "Discount %" };
+        var rows = data.Customers.Select(c => new List<string?[]>
+        {
+            new[]
+            {
+                c.FirstName, c.LastName, c.CompanyName, c.Email, c.Phone, c.Notes,
+                Money(c.StoreCredit), Money(c.AccountBalance), Money(c.AccountLimit),
+                c.PriceLevel is >= 1 and <= 5 ? c.PriceLevel.Value.ToString(CultureInfo.InvariantCulture) : null,
+                c.DiscountPercent is > 0 ? c.DiscountPercent.Value.ToString("0.##", CultureInfo.InvariantCulture) : null,
+            },
+        });
         return Split("customers", "QuickBooks POS customers", header, rows, maxRows);
     }
+
+    private static string? VendorName(Vendor v) =>
+        !string.IsNullOrWhiteSpace(v.CompanyName) ? v.CompanyName : string.Join(' ', new[] { v.FirstName, v.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))) is { Length: > 0 } n ? n : null;
 
     public static IEnumerable<ImportFile> Vendors(QbposData data, int maxRows = MaxRows)
     {

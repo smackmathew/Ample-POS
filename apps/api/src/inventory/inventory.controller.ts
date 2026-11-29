@@ -57,6 +57,8 @@ const levelsQuery = z.object({
   search: z.string().trim().max(100).optional(),
   /** Include tracked variants that have never had a movement here (on hand 0). */
   includeZero: z.enum(['true', 'false']).default('true'),
+  /** Only items at or below their reorder point here. */
+  low: z.enum(['true', 'false']).default('false'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -89,7 +91,9 @@ export class InventoryController {
     const v = schema.productVariants;
     const p = schema.products;
     const l = schema.stockLevels;
+    const r = schema.reorderPoints;
     const filters: (SQL | undefined)[] = [eq(v.trackInventory, true)];
+    if (q.low === 'true') filters.push(sql`${r.reorderPoint} is not null and coalesce(${l.onHand}, 0) <= ${r.reorderPoint}`);
     if (q.includeZero === 'false') filters.push(sql`${l.onHand} is not null and ${l.onHand} <> 0`);
     else filters.push(or(and(eq(v.status, 'active'), eq(p.status, 'active')), sql`${l.onHand} is not null`));
     if (q.search) {
@@ -105,10 +109,15 @@ export class InventoryController {
         productName: p.name,
         onHand: sql<number>`coalesce(${l.onHand}, 0)`.mapWith(Number),
         updatedAt: l.updatedAt,
+        reorderPoint: r.reorderPoint,
+        reorderQuantity: r.reorderQuantity,
+        /** At or below the reorder point. */
+        low: sql<boolean>`${r.reorderPoint} is not null and coalesce(${l.onHand}, 0) <= ${r.reorderPoint}`,
       })
       .from(v)
       .innerJoin(p, eq(p.id, v.productId))
       .leftJoin(l, and(eq(l.variantId, v.id), eq(l.locationId, q.locationId)))
+      .leftJoin(r, and(eq(r.variantId, v.id), eq(r.locationId, q.locationId)))
       .where(and(...filters))
       .orderBy(asc(sql`lower(${p.name})`), asc(v.position), asc(v.id))
       .limit(q.limit)
