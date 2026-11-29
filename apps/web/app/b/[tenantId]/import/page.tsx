@@ -160,13 +160,17 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
           <ol className="list-decimal space-y-2 pl-5">
             <li>
               In QuickBooks POS, open the <strong>Item List</strong> (Inventory → Item List). Show the columns you want to bring over, such as Item Number, Item
-              Name, Attribute, Size, Department, Regular Price, Average Unit Cost, UPC, Alternate Lookup and On-hand quantity.
+              Name, Attribute, Size, Department, Regular Price, Average Unit Cost, UPC, Alternate Lookup and On-hand quantity. Add Price 2–5, Vendor Name, Order
+              Cost and Reorder Point to bring over your level prices, each item’s supplier and cost, and reorder points (pick the store when you import).
             </li>
             <li>
               Export the list to Excel (right-click the list, or use File → Utilities → Export, depending on your version) and save the workbook. Upload the{' '}
               <strong>.xlsx</strong> file as it is: no need to convert it to CSV. Only the first sheet is read.
             </li>
-            <li>Do the same for the Customer List and the Vendor List if you want those too.</li>
+            <li>
+              Do the same for the Customer List and the Vendor List if you want those too. On the Customer List, show Store Credit, Account Balance, Account
+              Limit, Price Level and Discount % to bring over what customers are owed and owe, and their pricing.
+            </li>
             <li>
               For gift cards, export the <strong>Gift Card</strong> list with the card number and balance. For loyalty, export the Customer List with the points
               (rewards) balance column.

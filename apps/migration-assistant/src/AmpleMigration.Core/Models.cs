@@ -15,10 +15,23 @@ public sealed record Item(
     decimal? Cost,
     string? Upc,
     string? Alu,
-    decimal? QuantityOnHand);
+    decimal? QuantityOnHand)
+{
+    /// <summary>Price levels 2-5 (QuickBooks POS Price2..Price5).</summary>
+    public decimal?[] LevelPrices { get; init; } = new decimal?[4];
+    public string? VendorListId { get; init; }
+    public decimal? OrderCost { get; init; }
+    public decimal? ReorderPoint { get; init; }
+}
 
 public sealed record Customer(string ListId, string? FirstName, string? LastName, string? CompanyName, string? Email, string? Phone, string? Notes)
 {
+    public decimal? StoreCredit { get; init; }
+    public decimal? AccountBalance { get; init; }
+    public decimal? AccountLimit { get; init; }
+    public int? PriceLevel { get; init; }
+    public decimal? DiscountPercent { get; init; }
+
     public string DisplayName =>
         string.Join(' ', new[] { FirstName, LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim() is { Length: > 0 } person ? person : CompanyName ?? "";
 }

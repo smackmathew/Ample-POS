@@ -5,6 +5,8 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Db } from '../core/database';
 import { Events } from '../core/events';
 import { currentTenant, currentUserId } from '../core/request-context';
+import { ItemDetails, type PriceLevel } from '../catalog/item-details.service';
+import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { GiftCardService } from '../gift-cards/gift-cards.service';
 import { LedgerService } from '../inventory/ledger.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
@@ -61,6 +63,8 @@ export class ImportsService {
     private readonly ledger: LedgerService,
     private readonly giftCards: GiftCardService,
     private readonly loyalty: LoyaltyService,
+    private readonly itemDetails: ItemDetails,
+    private readonly accounts: CustomerAccounts,
   ) {}
 
   async start(input: { kind: ImportKind; source: ImportSource; fileName: string; csv?: string; xlsx?: string; locationId?: string | null }) {
@@ -283,6 +287,45 @@ export class ImportsService {
           }
           break;
         }
+        case 'customer_account:updated': {
+          const delta = Number(before.deltaMinor ?? 0);
+          const account = before.account === 'charge' ? 'charge' : 'store_credit';
+          const balance = await this.accounts.balance(item.entityId);
+          // Store credit spent since the import can't be taken back below zero.
+          if (account === 'store_credit' && balance.storeCreditMinor - delta < 0) kept++;
+          else if (delta !== 0) await this.accounts.adjust({ customerId: item.entityId, account, amountMinor: -delta, note: `Undo import of ${batch.fileName}` });
+          break;
+        }
+        case 'variant_price:updated': {
+          const prior = (before.prices ?? {}) as Record<string, number>;
+          const levels = (before.levels ?? []) as string[];
+          await this.itemDetails.setPrices(item.entityId, Object.fromEntries(levels.map((l) => [l, prior[l] ?? null])) as Partial<Record<PriceLevel, number | null>>);
+          break;
+        }
+        case 'supplier_product:created':
+        case 'supplier_product:updated': {
+          const [supplierId, variantId] = item.entityId.split(':') as [string, string];
+          if (item.action === 'created') await this.itemDetails.removeSupplier(variantId, supplierId);
+          else
+            await this.itemDetails.setSupplier(variantId, {
+              supplierId,
+              supplierSku: (before.supplierSku as string | null) ?? null,
+              costMinor: (before.costMinor as number | null) ?? null,
+              isPrimary: Boolean(before.isPrimary),
+            });
+          break;
+        }
+        case 'reorder_point:created':
+        case 'reorder_point:updated': {
+          const [locationId, variantId] = item.entityId.split(':') as [string, string];
+          await this.itemDetails.setReorderPoint(
+            locationId,
+            variantId,
+            item.action === 'created' ? null : Number(before.reorderPoint),
+            item.action === 'created' ? null : ((before.reorderQuantity as number | null) ?? null),
+          );
+          break;
+        }
         case 'supplier:updated':
           await tx
             .update(schema.suppliers)
@@ -447,8 +490,11 @@ export class ImportsService {
     const newProducts = new Map<string, { id: string; variants: number }>();
     const stock: { variantId: string; onHand: number }[] = [];
     const failures: { line: number; error: string }[] = rows.filter((r) => !r.data).map((r) => ({ line: r.line, error: r.errors.join('; ') }));
-    const counts = { created: 0, updated: 0, failed: failures.length, stockSet: 0 };
+    const counts = { created: 0, updated: 0, failed: failures.length, stockSet: 0, suppliersCreated: 0 };
     const seenSku = new Set<string>();
+    // Vendors named in the file: found by name, or created (with Purchase orders on).
+    const purchasingOn = data.some((d) => d.vendor) ? await this.toolOn('purchasing') : false;
+    const suppliers = purchasingOn ? await this.existingSuppliers(data.flatMap((d) => (d.vendor ? [{ name: d.vendor } as SupplierRow] : []))) : new Map();
 
     for (const r of rows) {
       if (!r.data) continue;
@@ -531,6 +577,43 @@ export class ImportsService {
               .returning({ barcode: schema.variantBarcodes.barcode });
             if (added) items.push({ entityType: 'barcode', entityId: barcode, action: 'created', before: null });
           }
+          // Price levels 2-5, the vendor's part number and cost, and the reorder point.
+          const levels = Object.keys(d.levelPrices ?? {});
+          if (levels.length) {
+            const prior = await this.itemDetails.setPrices(id, d.levelPrices!);
+            items.push({ entityType: 'variant_price', entityId: id, action: 'updated', before: { prices: prior, levels } });
+          }
+          if (d.vendor && purchasingOn) {
+            let supplier = suppliers.get(d.vendor.toLowerCase());
+            if (!supplier) {
+              const [created] = await sp.insert(schema.suppliers).values({ tenantId, name: d.vendor }).returning();
+              supplier = created!;
+              suppliers.set(d.vendor.toLowerCase(), supplier);
+              items.push({ entityType: 'supplier', entityId: supplier.id, action: 'created', before: null });
+              counts.suppliersCreated++;
+            }
+            const prior = await this.itemDetails.setSupplier(id, {
+              supplierId: supplier.id,
+              supplierSku: d.vendorSku ?? null,
+              costMinor: d.vendorCostMinor ?? d.costMinor,
+              isPrimary: true,
+            });
+            items.push({
+              entityType: 'supplier_product',
+              entityId: `${supplier.id}:${id}`,
+              action: prior ? 'updated' : 'created',
+              before: prior ? { supplierSku: prior.supplierSku, costMinor: prior.costMinor, isPrimary: prior.isPrimary } : null,
+            });
+          }
+          if (d.reorderPoint != null && batch.locationId) {
+            const prior = await this.itemDetails.setReorderPoint(batch.locationId, id, d.reorderPoint, d.reorderQuantity ?? null);
+            items.push({
+              entityType: 'reorder_point',
+              entityId: `${batch.locationId}:${id}`,
+              action: prior ? 'updated' : 'created',
+              before: prior ? { reorderPoint: prior.reorderPoint, reorderQuantity: prior.reorderQuantity } : null,
+            });
+          }
           await sp.insert(schema.importBatchItems).values(items.map((i) => ({ ...i, tenantId, batchId: batch.id })));
           return { id, created: !found };
         });
@@ -600,8 +683,23 @@ export class ImportsService {
       try {
         await tx.transaction(async (sp) => {
           const found = (d.email && existing.byEmail.get(d.email)) || (d.phone && existing.byPhone.get(d.phone)) || null;
+          // Price level, discount and account limit, where the file gives them.
+          const pricing = {
+            ...(d.priceLevel != null ? { priceLevel: d.priceLevel } : {}),
+            ...(d.discountBps != null ? { discountBps: d.discountBps } : {}),
+            ...(d.accountLimitMinor != null ? { chargeLimitMinor: d.accountLimitMinor } : {}),
+          };
+          let customerId: string;
           if (found) {
-            const before = { name: found.name, email: found.email, phone: found.phone, note: found.note };
+            const before = {
+              name: found.name,
+              email: found.email,
+              phone: found.phone,
+              note: found.note,
+              priceLevel: found.priceLevel,
+              discountBps: found.discountBps,
+              chargeLimitMinor: found.chargeLimitMinor,
+            };
             await sp
               .update(schema.customers)
               .set({
@@ -609,17 +707,19 @@ export class ImportsService {
                 ...(d.email ? { email: d.email } : {}),
                 ...(d.phone ? { phone: d.phone } : {}),
                 ...(d.note ? { note: d.note } : {}),
+                ...pricing,
                 updatedAt: new Date(),
               })
               .where(eq(schema.customers.id, found.id));
             await sp
               .insert(schema.importBatchItems)
               .values({ tenantId, batchId: batch.id, entityType: 'customer', entityId: found.id, action: 'updated', before });
+            customerId = found.id;
             counts.updated++;
           } else {
             const [c] = await sp
               .insert(schema.customers)
-              .values({ tenantId, ...d, createdBy: currentUserId() })
+              .values({ tenantId, name: d.name, email: d.email, phone: d.phone, note: d.note, ...pricing, createdBy: currentUserId() })
               .returning();
             await sp
               .insert(schema.importBatchItems)
@@ -627,7 +727,26 @@ export class ImportsService {
             // Later rows in the file with the same email or phone update this one.
             if (c!.email) existing.byEmail.set(c!.email, c!);
             if (c!.phone) existing.byPhone.set(c!.phone, c!);
+            customerId = c!.id;
             counts.created++;
+          }
+          // Balances are set to the file's: the difference goes on the account's history, so undo can take it back.
+          const balances = await this.accounts.balance(customerId);
+          const note = `Imported from ${SOURCE_NAME[batch.source]}: ${batch.fileName}`;
+          for (const [account, target, current] of [
+            ['store_credit', d.storeCreditMinor, balances.storeCreditMinor],
+            ['charge', d.accountBalanceMinor, balances.chargeMinor],
+          ] as const) {
+            if (target == null || target === current) continue;
+            await this.accounts.adjust({ customerId, account, amountMinor: target - current, note });
+            await sp.insert(schema.importBatchItems).values({
+              tenantId,
+              batchId: batch.id,
+              entityType: 'customer_account',
+              entityId: customerId,
+              action: 'updated',
+              before: { account, deltaMinor: target - current },
+            });
           }
         });
       } catch (err) {
@@ -853,6 +972,14 @@ export class ImportsService {
       stats: b.stats,
       createdAt: b.createdAt,
     };
+  }
+
+  private async toolOn(moduleId: ModuleId) {
+    const [row] = await this.db.tx
+      .select({ enabled: schema.tenantModules.enabled })
+      .from(schema.tenantModules)
+      .where(eq(schema.tenantModules.moduleId, moduleId));
+    return Boolean(row?.enabled);
   }
 
   async requireTool(moduleId: ModuleId) {

@@ -2,8 +2,8 @@ import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
-import { can, type CurrentTenant, type Product } from '@/lib/types';
-import { createProduct } from '../catalog-actions';
+import { can, type CurrentTenant, type PriceLevelName, type Product } from '@/lib/types';
+import { createProduct, renamePriceLevels } from '../catalog-actions';
 
 export default async function CatalogPage({
   params,
@@ -101,6 +101,31 @@ export default async function CatalogPage({
           <button className="btn">Create product</button>
         </ActionForm>
       )}
+
+      {canManage && <PriceLevelNames tenantId={tenantId} />}
     </div>
+  );
+}
+
+/** QuickBooks POS has five prices per item; levels 2–5 can be renamed (e.g. "Wholesale"). */
+async function PriceLevelNames({ tenantId }: { tenantId: string }) {
+  const levels = await api<PriceLevelName[]>('/catalog/price-levels', { tenantId });
+  return (
+    <details className="card">
+      <summary className="cursor-pointer font-medium">Price level names</summary>
+      <p className="mt-2 text-sm text-stone-600">
+        Besides the regular price, each item can have up to four more prices, for customers on a price level (wholesale, staff, members…). Name them here; set
+        the prices on each product’s page or import them as Price 2–5.
+      </p>
+      <ActionForm action={renamePriceLevels.bind(null, tenantId)} className="mt-3 grid gap-2 sm:grid-cols-5">
+        {levels.map((l) => (
+          <label key={l.level} className="text-xs text-stone-500">
+            Level {l.level}
+            <input name={`level${l.level}`} defaultValue={l.name} maxLength={40} className="input mt-1" />
+          </label>
+        ))}
+        <button className="btn-secondary self-end">Save names</button>
+      </ActionForm>
+    </details>
   );
 }

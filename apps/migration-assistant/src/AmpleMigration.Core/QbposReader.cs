@@ -33,7 +33,8 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
             progress?.Report($"Read {data.Customers.Count:N0} customers.");
         }
         cancel.ThrowIfCancellationRequested();
-        if (options.Vendors)
+        // Vendors are needed to name each item's vendor, too.
+        if (options.Vendors || options.Items)
         {
             progress?.Report("Reading vendors…");
             data.Vendors.AddRange(Query("VendorQuery", "VendorRet", options.Version).Select(QbposXml.ParseVendor));

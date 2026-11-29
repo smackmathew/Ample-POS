@@ -21,26 +21,27 @@ export default async function InventoryPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ location?: string; search?: string }>;
+  searchParams: Promise<{ location?: string; search?: string; low?: string }>;
 }) {
   const { tenantId } = await params;
   const sp = await searchParams;
-  const [current, locations] = await Promise.all([
-    api<CurrentTenant>('/tenant', { tenantId }),
-    api<Location[]>('/locations', { tenantId }),
-  ]);
+  const [current, locations] = await Promise.all([api<CurrentTenant>('/tenant', { tenantId }), api<Location[]>('/locations', { tenantId })]);
   if (!locations.length) {
     return (
       <div className="max-w-xl">
         <h1 className="text-2xl font-semibold">Stock levels</h1>
         <p className="mt-2 text-stone-600">
-          Add a <Link href={`/b/${tenantId}/locations`} className="underline">location</Link> to start tracking stock.
+          Add a{' '}
+          <Link href={`/b/${tenantId}/locations`} className="underline">
+            location
+          </Link>{' '}
+          to start tracking stock.
         </p>
       </div>
     );
   }
   const location = locations.find((l) => l.id === sp.location) ?? locations[0]!;
-  const qs = new URLSearchParams({ locationId: location.id, limit: '500', ...(sp.search ? { search: sp.search } : {}) });
+  const qs = new URLSearchParams({ locationId: location.id, limit: '500', ...(sp.search ? { search: sp.search } : {}), ...(sp.low ? { low: 'true' } : {}) });
   const [{ levels }, { movements }] = await Promise.all([
     api<{ levels: StockLevel[] }>(`/inventory/levels?${qs}`, { tenantId }),
     api<{ movements: Movement[] }>(`/inventory/movements?locationId=${location.id}&limit=15`, { tenantId }),
@@ -77,6 +78,9 @@ export default async function InventoryPage({
           ))}
         </select>
         <input name="search" defaultValue={sp.search ?? ''} placeholder="Search products" className="input max-w-xs" />
+        <label className="flex items-center gap-2 text-sm text-stone-700">
+          <input type="checkbox" name="low" value="1" defaultChecked={!!sp.low} /> Low stock only
+        </label>
         <button className="btn-secondary">Show</button>
       </form>
 
@@ -87,6 +91,8 @@ export default async function InventoryPage({
               <th className="pb-2">Item</th>
               <th className="pb-2">SKU</th>
               <th className="pb-2 text-right">On hand</th>
+              <th className="pb-2 text-right">Reorder at</th>
+              <th className="pb-2 text-right">Order qty</th>
             </tr>
           </thead>
           <tbody>
@@ -94,13 +100,28 @@ export default async function InventoryPage({
               <tr key={l.variantId} className="border-t border-stone-100">
                 <td className="py-2">{variantLabel(l.productName, l.variantName)}</td>
                 <td className="text-stone-500">{l.sku ?? '—'}</td>
-                <td className={`text-right font-medium tabular-nums ${l.onHand < 0 ? 'text-red-700' : ''}`}>{l.onHand}</td>
+                <td className={`text-right font-medium tabular-nums ${l.onHand < 0 ? 'text-red-700' : l.low ? 'text-amber-800' : ''}`}>
+                  {l.onHand}
+                  {l.low && <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-xs">Low</span>}
+                </td>
+                <td className="text-right tabular-nums text-stone-500">{l.reorderPoint ?? '—'}</td>
+                <td className="text-right tabular-nums text-stone-500">{l.reorderQuantity ?? '—'}</td>
               </tr>
             ))}
             {levels.length === 0 && (
               <tr>
-                <td colSpan={3} className="py-4 text-stone-500">
-                  No tracked products. Add some under <Link href={`/b/${tenantId}/catalog`} className="underline">Products</Link>.
+                <td colSpan={5} className="py-4 text-stone-500">
+                  {sp.low ? (
+                    'Nothing here is at or below its reorder point. Set reorder points on each product’s page.'
+                  ) : (
+                    <>
+                      No tracked products. Add some under{' '}
+                      <Link href={`/b/${tenantId}/catalog`} className="underline">
+                        Products
+                      </Link>
+                      .
+                    </>
+                  )}
                 </td>
               </tr>
             )}

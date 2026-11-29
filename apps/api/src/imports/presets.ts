@@ -79,6 +79,48 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       ample: ['On hand'],
       other: ['On Hand', 'Quantity', 'Qty', 'Stock', 'Inventory', 'Quantity On Hand'],
     },
+    ...[2, 3, 4, 5].map((n) => ({
+      key: `price${n}`,
+      label: `Price level ${n}`,
+      qbpos: [`Price ${n}`, `Price Level ${n}`, `Price${n}`],
+      ample: [`Price ${n}`],
+      other: [`Price ${n}`, `Price Level ${n}`],
+    })),
+    {
+      key: 'vendor',
+      label: 'Vendor (supplier)',
+      qbpos: ['Vendor Name', 'Vendor', 'Primary Vendor', 'Vendor Company'],
+      ample: ['Supplier'],
+      other: ['Supplier', 'Vendor', 'Vendor Name', 'Supplier Name'],
+    },
+    {
+      key: 'vendorSku',
+      label: 'Vendor’s part number',
+      qbpos: ['Vendor Item Number', 'Vendor Item #', 'Vendor Part Number', 'Vendor Part #', 'Vendor Item No'],
+      ample: ['Supplier SKU'],
+      other: ['Supplier SKU', 'Vendor SKU', 'Vendor Part Number', 'Supplier Part Number', 'Manufacturer Part Number', 'MPN'],
+    },
+    {
+      key: 'vendorCost',
+      label: 'Vendor’s cost',
+      qbpos: ['Order Cost', 'Vendor Cost', 'Last Cost'],
+      ample: ['Supplier Cost'],
+      other: ['Supplier Cost', 'Vendor Cost', 'Order Cost', 'Wholesale Cost'],
+    },
+    {
+      key: 'reorderPoint',
+      label: 'Reorder point',
+      qbpos: ['Reorder Point', 'Reorder Pt', 'Reorder Point 1', 'Store Reorder Point'],
+      ample: ['Reorder point'],
+      other: ['Reorder Point', 'Reorder Level', 'Min Qty', 'Minimum Quantity', 'Par Level'],
+    },
+    {
+      key: 'reorderQuantity',
+      label: 'Reorder quantity',
+      qbpos: ['Order Qty', 'Reorder Qty', 'Reorder Quantity', 'Restock Qty'],
+      ample: ['Reorder quantity'],
+      other: ['Reorder Quantity', 'Reorder Qty', 'Order Quantity'],
+    },
   ],
   customers: [
     { key: 'name', label: 'Full name', qbpos: ['Customer Name', 'Full Name'], ample: ['Name'], other: ['Name', 'Full Name', 'Customer Name', 'Customer'] },
@@ -94,6 +136,35 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       other: ['Phone', 'Phone Number', 'Mobile', 'Cell', 'Telephone'],
     },
     { key: 'note', label: 'Notes', qbpos: ['Notes', 'Note', 'Comments'], ample: ['Note'], other: ['Notes', 'Note', 'Comments'] },
+    {
+      key: 'storeCredit',
+      label: 'Store credit',
+      qbpos: ['Store Credit', 'Store Credit Balance', 'Credit Balance'],
+      ample: ['Store credit'],
+      other: ['Store Credit', 'Store Credit Balance', 'Credit Balance'],
+    },
+    {
+      key: 'accountBalance',
+      label: 'Charge account balance (owed)',
+      qbpos: ['Account Balance', 'A/R Balance', 'AR Balance', 'Balance'],
+      ample: ['Account balance'],
+      other: ['Account Balance', 'A/R Balance', 'AR Balance', 'Balance Due', 'Balance'],
+    },
+    {
+      key: 'accountLimit',
+      label: 'Charge account limit',
+      qbpos: ['Account Limit', 'Credit Limit', 'Charge Limit'],
+      ample: ['Account limit'],
+      other: ['Account Limit', 'Credit Limit', 'Charge Limit'],
+    },
+    { key: 'priceLevel', label: 'Price level', qbpos: ['Price Level', 'Price Level #', 'Price Lvl'], ample: ['Price level'], other: ['Price Level', 'Pricing Level'] },
+    {
+      key: 'discount',
+      label: 'Discount %',
+      qbpos: ['Discount %', 'Customer Discount', 'Discount Percent', 'Customer Disc %', 'Disc %'],
+      ample: ['Discount %'],
+      other: ['Discount %', 'Discount', 'Discount Percent', 'Customer Discount'],
+    },
   ],
   suppliers: [
     {
@@ -230,12 +301,40 @@ export interface ProductRow {
   costMinor: number | null;
   barcodes: string[];
   onHand: number | null;
+  /** Prices for levels 2-5 that the file gives. */
+  levelPrices?: Partial<Record<2 | 3 | 4 | 5, number>>;
+  vendor?: string | null;
+  vendorSku?: string | null;
+  vendorCostMinor?: number | null;
+  reorderPoint?: number | null;
+  reorderQuantity?: number | null;
 }
 export interface CustomerRow {
   name: string;
   email: string | null;
   phone: string | null;
   note: string | null;
+  /** What the file gives (null where it doesn't); balances are set to these. */
+  storeCreditMinor?: number | null;
+  accountBalanceMinor?: number | null;
+  accountLimitMinor?: number | null;
+  priceLevel?: number | null;
+  discountBps?: number | null;
+}
+
+/** Money that may be negative: "-12.50", "(12.50)" or "$12.50". */
+export function parseSignedMoney(value: string): number | null {
+  const negative = /^\s*-|\(/.test(value);
+  const n = parseMoney(value.replace(/^\s*-|[()]/g, ''));
+  return n === null || Number.isNaN(n) ? n : negative ? -n : n;
+}
+
+/** "2", "Level 2", "Price 2" → 2; blank → null; anything else → NaN. */
+export function parsePriceLevel(value: string): number | null {
+  const v = value.trim();
+  if (!v) return null;
+  const m = /^(?:(?:price\s*)?level\s*|price\s*)?([1-5])$/i.exec(v);
+  return m ? Number(m[1]) : Number.NaN;
 }
 export interface SupplierRow {
   name: string;
@@ -327,10 +426,24 @@ export function normalize(kind: ImportKind, headers: string[], rows: string[][],
       if (cost !== null && Number.isNaN(cost)) errors.push(`Cost “${get('cost')}” isn’t a number`);
       if (onHand !== null && Number.isNaN(onHand)) errors.push(`Quantity “${get('onHand')}” isn’t a number`);
       const barcodes = [...new Set([get('barcode'), get('altBarcode')].flatMap((b) => b.split(/[;|,\s]+/)).filter((b) => /^[!-~]{1,64}$/.test(b)))];
+      // The extras below only warn: a bad level price or reorder point shouldn't keep the item out.
+      const warnings: string[] = [];
+      const levelPrices: Partial<Record<2 | 3 | 4 | 5, number>> = {};
+      for (const n of [2, 3, 4, 5] as const) {
+        const raw = get(`price${n}`);
+        const p = parseMoney(raw);
+        if (p === null || p === 0) continue;
+        if (Number.isNaN(p)) warnings.push(`Price ${n} “${raw}” isn’t a number; left out`);
+        else levelPrices[n] = p;
+      }
+      const vendorCost = parseMoney(get('vendorCost'));
+      if (vendorCost !== null && Number.isNaN(vendorCost)) warnings.push(`Vendor cost “${get('vendorCost')}” isn’t a number; left out`);
+      const reorderPoint = parseQuantity(get('reorderPoint'));
+      const reorderQuantity = parseQuantity(get('reorderQuantity'));
+      if (reorderPoint !== null && (Number.isNaN(reorderPoint) || reorderPoint < 0)) warnings.push(`Reorder point “${get('reorderPoint')}” isn’t a whole number; left out`);
       if (errors.length) return { line, data: null, errors };
       return {
         line,
-        errors,
         data: {
           sku,
           name,
@@ -340,7 +453,14 @@ export function normalize(kind: ImportKind, headers: string[], rows: string[][],
           costMinor: cost,
           barcodes,
           onHand,
+          levelPrices,
+          vendor: get('vendor').slice(0, 200) || null,
+          vendorSku: get('vendorSku').slice(0, 64) || null,
+          vendorCostMinor: vendorCost !== null && !Number.isNaN(vendorCost) ? vendorCost : null,
+          reorderPoint: reorderPoint !== null && !Number.isNaN(reorderPoint) && reorderPoint >= 0 ? reorderPoint : null,
+          reorderQuantity: reorderQuantity !== null && !Number.isNaN(reorderQuantity) && reorderQuantity > 0 ? reorderQuantity : null,
         } satisfies ProductRow,
+        errors: warnings,
       };
     }
     if (kind === 'gift_cards') {
@@ -404,10 +524,37 @@ export function normalize(kind: ImportKind, headers: string[], rows: string[][],
       const person = [get('firstName'), get('lastName')].filter(Boolean).join(' ');
       const name = (get('name') || person || get('company')).slice(0, 120);
       if (!name) return { line, data: null, errors: ['No name'] };
+      const money = (key: string, label: string, signed: boolean) => {
+        const raw = get(key);
+        const n = signed ? parseSignedMoney(raw) : parseMoney(raw);
+        if (n !== null && Number.isNaN(n)) {
+          errors.push(`${label} “${raw}” isn’t a number; left out`);
+          return null;
+        }
+        return n;
+      };
+      const storeCredit = money('storeCredit', 'Store credit', true);
+      if (storeCredit !== null && storeCredit < 0) errors.push('Store credit below zero; left out');
+      const level = parsePriceLevel(get('priceLevel'));
+      if (level !== null && Number.isNaN(level)) errors.push(`Price level “${get('priceLevel')}” isn’t 1 to 5; left out`);
+      const discountRaw = get('discount').replace('%', '').trim();
+      const discount = discountRaw ? Number(discountRaw) : null;
+      const discountOk = discount !== null && Number.isFinite(discount) && discount >= 0 && discount <= 100;
+      if (discount !== null && !discountOk) errors.push(`Discount “${get('discount')}” isn’t a percentage from 0 to 100; left out`);
       return {
         line,
         errors,
-        data: { name, email: emailOf(get('email'), errors), phone: phoneOf(get('phone')), note: get('note').slice(0, 1000) || null } satisfies CustomerRow,
+        data: {
+          name,
+          email: emailOf(get('email'), errors),
+          phone: phoneOf(get('phone')),
+          note: get('note').slice(0, 1000) || null,
+          storeCreditMinor: storeCredit !== null && storeCredit >= 0 ? storeCredit : null,
+          accountBalanceMinor: money('accountBalance', 'Account balance', true),
+          accountLimitMinor: money('accountLimit', 'Account limit', false),
+          priceLevel: level !== null && !Number.isNaN(level) ? level : null,
+          discountBps: discountOk ? Math.round(discount! * 100) : null,
+        } satisfies CustomerRow,
       };
     }
     const name = get('name').slice(0, 200);

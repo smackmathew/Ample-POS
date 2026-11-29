@@ -2,6 +2,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { schema } from '@pos/db';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Db } from '../core/database';
+import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { Events } from '../core/events';
 import { currentTenant, currentUserId } from '../core/request-context';
 import { ImportsService } from './imports.service';
@@ -79,6 +80,7 @@ export class ImportReconciliation {
     private readonly db: Db,
     private readonly imports: ImportsService,
     private readonly events: Events,
+    private readonly accounts: CustomerAccounts,
   ) {}
 
   async report() {
@@ -248,10 +250,38 @@ export class ImportReconciliation {
 
   private async customers(rows: { line: number; data: CustomerRow }[]) {
     const find = await this.imports.customerFinder(rows.map((r) => r.data));
-    const differences = rows
-      .filter((r) => !find(r.data))
-      .map((r) => ({ line: r.line, item: r.data.name, problem: 'Not in Ample POS', file: r.data.email ?? r.data.phone, ample: null }));
-    return { checks: [check('customers', 'Customers', 'count', rows.length, rows.length - differences.length)], differences };
+    const matched = rows.map((r) => ({ r, c: find(r.data) }));
+    const differences: Difference[] = matched
+      .filter((m) => !m.c)
+      .map(({ r }) => ({ line: r.line, item: r.data.name, problem: 'Not in Ample POS', file: r.data.email ?? r.data.phone, ample: null }));
+    const checks = [check('customers', 'Customers', 'count', rows.length, rows.length - differences.length)];
+    // Balances, when the file has them.
+    const withCredit = matched.filter((m) => m.r.data.storeCreditMinor != null);
+    const withAccount = matched.filter((m) => m.r.data.accountBalanceMinor != null);
+    if (withCredit.length || withAccount.length) {
+      const balances = await this.accounts.balances([...new Set(matched.flatMap((m) => (m.c ? [m.c.id] : [])))]);
+      const sum = (list: typeof matched, pick: (b: { storeCreditMinor: number; chargeMinor: number }) => number, field: 'storeCreditMinor' | 'accountBalanceMinor', label: string) => {
+        let file = 0;
+        let ample = 0;
+        for (const { r, c } of list) {
+          const want = r.data[field] ?? 0;
+          const have = c ? pick(balances.get(c.id) ?? { storeCreditMinor: 0, chargeMinor: 0 }) : 0;
+          file += want;
+          ample += have;
+          if (c && want !== have) differences.push({ line: r.line, item: r.data.name, problem: label, file: money(want), ample: money(have) });
+        }
+        return { file, ample };
+      };
+      if (withCredit.length) {
+        const t = sum(withCredit, (b) => b.storeCreditMinor, 'storeCreditMinor', 'Store credit');
+        checks.push(check('store_credit', 'Store credit owed to customers', 'money', t.file, t.ample, 'Credit used or given since the import shows as a difference.'));
+      }
+      if (withAccount.length) {
+        const t = sum(withAccount, (b) => b.chargeMinor, 'accountBalanceMinor', 'Account balance');
+        checks.push(check('charge', 'Owed on charge accounts', 'money', t.file, t.ample, 'Payments or charges since the import show as differences.'));
+      }
+    }
+    return { checks, differences };
   }
 
   private async suppliers(rows: { line: number; data: SupplierRow }[]) {

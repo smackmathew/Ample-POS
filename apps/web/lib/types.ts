@@ -187,6 +187,10 @@ export interface StockLevel {
   productId: string;
   productName: string;
   onHand: number;
+  reorderPoint: number | null;
+  reorderQuantity: number | null;
+  /** At or below its reorder point. */
+  low: boolean;
 }
 
 export interface Movement {
@@ -381,6 +385,25 @@ export interface Customer extends CustomerSummary {
   sales: (Omit<SaleSummary, 'cashier' | 'cashierEmail' | 'customerId' | 'customerName'> & { completedAt: string | null })[];
   /** Purchases imported from the previous system, one row per receipt. */
   importedHistory: { receipt: string | null; soldOn: string; items: number; totalMinor: number; description: string }[];
+  priceLevel: number | null;
+  discountBps: number | null;
+  chargeLimitMinor: number | null;
+  /** Store credit (owed to them) and charge account (owed by them). */
+  accounts: { storeCreditMinor: number; chargeMinor: number };
+  accountEntries: {
+    id: string;
+    account: 'store_credit' | 'charge';
+    kind: string;
+    amountMinor: number;
+    note: string | null;
+    createdAt: string;
+    by: string | null;
+  }[];
+}
+
+export interface PriceLevelName {
+  level: number;
+  name: string;
 }
 
 export interface GiftCardSummary {
@@ -474,4 +497,12 @@ export interface LowStockItem {
   sku: string | null;
   costMinor: number | null;
   onHand: number;
+}
+
+export interface VariantDetails {
+  levels: PriceLevelName[];
+  /** Level ("2".."5") to price in minor units; missing levels use the regular price. */
+  prices: Partial<Record<'2' | '3' | '4' | '5', number>>;
+  suppliers: { supplierId: string; name: string; supplierSku: string | null; costMinor: number | null; isPrimary: boolean }[];
+  reorderPoints: { locationId: string; locationName: string; reorderPoint: number | null; reorderQuantity: number | null; onHand: number }[];
 }

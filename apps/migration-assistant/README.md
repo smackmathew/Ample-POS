@@ -20,8 +20,8 @@ QuickBooks POS; nothing there is changed.
 
 | QuickBooks POS (SDK query) | Becomes in Ample POS |
 |---|---|
-| `DepartmentQuery`, `ItemInventoryQuery` (ItemNumber, Desc1, Desc2, Attribute, Size, DepartmentListID, Price1, Cost, UPC, ALU, QuantityOnHand) | Products with variants, categories, prices, costs, barcodes, and stock at the chosen store |
-| `CustomerQuery` (FirstName, LastName, CompanyName, EMail, Phone, Notes) | Customers |
+| `DepartmentQuery`, `ItemInventoryQuery` (ItemNumber, Desc1, Desc2, Attribute, Size, DepartmentListID, Price1, Price2–5, Cost, OrderCost, VendorListID, ReorderPoint, UPC, ALU, QuantityOnHand) | Products with variants, categories, prices and level prices, costs, barcodes, stock and reorder points at the chosen store, and each item's supplier with its order cost |
+| `CustomerQuery` (FirstName, LastName, CompanyName, EMail, Phone, Notes, StoreCredit, AccountBalance, AccountLimit, PriceLevelNumber, CustomerDiscPercent) | Customers with store credit, charge account balance and limit, price level and discount |
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
@@ -70,5 +70,6 @@ company. Use a copy of the company, or a test business in Ample POS.
    is named differently in your version, that file shows it.
 
 Things to look at in particular: department names on products, matrix items
-(attribute/size) becoming one product with variants, the on-hand quantity, and
+(attribute/size) becoming one product with variants, the on-hand quantity, level
+prices and vendors on items, store credit and account balances on customers, and
 whether sales came in month by month or the log says the date filter was refused.

@@ -16,14 +16,16 @@ public class ReaderTests
         });
         qb.Answers["ItemInventoryQuery"] = _ => FakeQbpos.Ok("ItemInventoryQuery", new[]
         {
-            FakeQbpos.Item("I1", "1001", "Rain Jacket", "Navy", "L", "D1", "129.00", "54.25", "012345678905", "RJ-NAVY-L", "8"),
+            WithExtras(FakeQbpos.Item("I1", "1001", "Rain Jacket", "Navy", "L", "D1", "129.00", "54.25", "012345678905", "RJ-NAVY-L", "8")),
             FakeQbpos.Item("I2", "1002", "Rain Jacket", "Navy", "M", "D1", "129.00", "54.25", "012345678912", null, "3"),
             FakeQbpos.Item("I3", "1004", "Mug, \"large\"", null, null, "D2", "12.50", "2.10", null, null, "5"),
         });
         qb.Answers["CustomerQuery"] = _ => FakeQbpos.Ok("CustomerQuery", new[]
         {
             new XElement("CustomerRet", new XElement("ListID", "C1"), new XElement("FirstName", "Ana"), new XElement("LastName", "Lopez"),
-                new XElement("EMail", "ana@example.com"), new XElement("Phone", "(312) 555-0199"), new XElement("Notes", "VIP")),
+                new XElement("EMail", "ana@example.com"), new XElement("Phone", "(312) 555-0199"), new XElement("Notes", "VIP"),
+                new XElement("AccountBalance", "150.00"), new XElement("AccountLimit", "500.00"), new XElement("PriceLevelNumber", "2"),
+                new XElement("CustomerDiscPercent", "10.00"), new XElement("StoreCredit", "25.00")),
             new XElement("CustomerRet", new XElement("ListID", "C2"), new XElement("CompanyName", "Harbor Rowing Club")),
         });
         qb.Answers["VendorQuery"] = _ => FakeQbpos.Ok("VendorQuery", new[]
@@ -45,6 +47,16 @@ public class ReaderTests
             return FakeQbpos.Ok("SalesReceiptQuery", month);
         };
         return qb;
+    }
+
+    private static XElement WithExtras(XElement item)
+    {
+        item.SetElementValue("Price2", "99.00");
+        item.SetElementValue("Price5", "75.50");
+        item.SetElementValue("VendorListID", "V1");
+        item.SetElementValue("OrderCost", "52.00");
+        item.SetElementValue("ReorderPoint", "4");
+        return item;
     }
 
     private static XElement Receipt(string id, string number, string date, string? customer, string type, string? state, string tax, params XElement[] lines) =>
@@ -76,8 +88,15 @@ public class ReaderTests
         var data = new QbposReader(qb).Read(All);
         Assert.Equal(2, data.Departments.Count);
         Assert.Equal(3, data.Items.Count);
-        Assert.Equal(new Item("I1", "1001", "Rain Jacket", "Rain Jacket description", "Navy", "L", "D1", 129.00m, 54.25m, "012345678905", "RJ-NAVY-L", 8m), data.Items[0]);
+        var i1 = data.Items[0];
+        Assert.Equal(
+            ("I1", "1001", "Rain Jacket", "Rain Jacket description", "Navy", "L", "D1", (decimal?)129.00m, (decimal?)54.25m, "012345678905", "RJ-NAVY-L", (decimal?)8m),
+            (i1.ListId, i1.ItemNumber, i1.Name, i1.Description, i1.Attribute, i1.Size, i1.DepartmentListId, i1.Price, i1.Cost, i1.Upc, i1.Alu, i1.QuantityOnHand));
         Assert.Null(data.Items[1].Alu);
+        Assert.Equal(new decimal?[] { 99m, null, null, 75.5m }, data.Items[0].LevelPrices);
+        Assert.Equal(("V1", 52m, 4m), (data.Items[0].VendorListId, data.Items[0].OrderCost, data.Items[0].ReorderPoint));
+        Assert.Equal((25m, 150m, 500m, 2, 10m), (data.Customers[0].StoreCredit, data.Customers[0].AccountBalance, data.Customers[0].AccountLimit, data.Customers[0].PriceLevel, data.Customers[0].DiscountPercent));
+        Assert.Null(data.Customers[1].PriceLevel);
         Assert.Equal("Ana Lopez", data.Customers[0].DisplayName);
         Assert.Equal("Harbor Rowing Club", data.Customers[1].DisplayName);
         Assert.Single(data.Vendors);

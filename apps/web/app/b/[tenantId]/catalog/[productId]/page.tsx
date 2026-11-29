@@ -2,17 +2,20 @@ import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { formatMoney, moneyInput } from '@/lib/money';
-import { can, type CurrentTenant, type Product } from '@/lib/types';
+import { can, type CurrentTenant, type Product, type Supplier } from '@/lib/types';
 import { addVariant, updateProduct, updateVariant } from '../../catalog-actions';
+import { VariantDetails } from './variant-details';
 
 export default async function ProductPage({ params }: { params: Promise<{ tenantId: string; productId: string }> }) {
   const { tenantId, productId } = await params;
-  const [current, product] = await Promise.all([
-    api<CurrentTenant>('/tenant', { tenantId }),
-    api<Product>(`/catalog/products/${productId}`, { tenantId }),
-  ]);
+  const [current, product] = await Promise.all([api<CurrentTenant>('/tenant', { tenantId }), api<Product>(`/catalog/products/${productId}`, { tenantId })]);
   const currency = current.tenant.currency;
   const canManage = can(current.membership.permissions, 'catalog.manage');
+  const canAdjust = can(current.membership.permissions, 'inventory.adjust');
+  const suppliers =
+    current.enabledModules.includes('purchasing') && can(current.membership.permissions, 'purchasing.receive')
+      ? await api<Supplier[]>('/suppliers', { tenantId })
+      : null;
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -81,6 +84,15 @@ export default async function ProductPage({ params }: { params: Promise<{ tenant
             </div>
           ),
         )}
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="font-medium">Price levels, suppliers and reordering</h2>
+        {product.variants
+          .filter((v) => v.status === 'active')
+          .map((v) => (
+            <VariantDetails key={v.id} tenantId={tenantId} variant={v} currency={currency} canManage={canManage} canAdjust={canAdjust} suppliers={suppliers} />
+          ))}
       </section>
 
       {canManage && (

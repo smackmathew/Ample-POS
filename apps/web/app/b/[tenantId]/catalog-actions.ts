@@ -133,9 +133,17 @@ export async function stockOperation(tenantId: string, op: StockOp, _: ActionSta
     const note = str(form, 'note');
     if (op === 'receive') {
       if (qty < 0) throw new FormError('Received quantity must be positive');
-      await api('/inventory/receipts', { tenantId, method: 'POST', body: { locationId: str(form, 'locationId'), lines: [{ variantId, quantity: qty }], note, idempotencyKey } });
+      await api('/inventory/receipts', {
+        tenantId,
+        method: 'POST',
+        body: { locationId: str(form, 'locationId'), lines: [{ variantId, quantity: qty }], note, idempotencyKey },
+      });
     } else if (op === 'adjust') {
-      await api('/inventory/adjustments', { tenantId, method: 'POST', body: { locationId: str(form, 'locationId'), lines: [{ variantId, quantityDelta: qty }], note, idempotencyKey } });
+      await api('/inventory/adjustments', {
+        tenantId,
+        method: 'POST',
+        body: { locationId: str(form, 'locationId'), lines: [{ variantId, quantityDelta: qty }], note, idempotencyKey },
+      });
     } else {
       if (qty < 0) throw new FormError('Transfer quantity must be positive');
       await api('/inventory/transfers', {
@@ -186,9 +194,79 @@ export async function voidCountEntry(tenantId: string, countId: string, entryId:
   revalidatePath(`/b/${tenantId}/inventory/counts/${countId}`);
 }
 
-export async function countTransition(tenantId: string, countId: string, step: 'submit' | 'reopen' | 'approve' | 'cancel', _: ActionState): Promise<ActionState> {
+export async function countTransition(
+  tenantId: string,
+  countId: string,
+  step: 'submit' | 'reopen' | 'approve' | 'cancel',
+  _: ActionState,
+): Promise<ActionState> {
   return guard(async () => {
     await api(`/inventory/counts/${countId}/${step}`, { tenantId, method: 'POST' });
     revalidatePath(`/b/${tenantId}/inventory/counts/${countId}`);
+  });
+}
+
+// Item details: level prices, suppliers, reorder points ---------------------
+
+export async function setLevelPrices(tenantId: string, variantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  return guard(async () => {
+    const prices: Record<string, number | null> = {};
+    for (const level of [2, 3, 4, 5]) prices[String(level)] = money(form, `price${level}`, `Price ${level}`, false) ?? null;
+    await api(`/catalog/variants/${variantId}/prices`, { tenantId, method: 'PUT', body: { prices } });
+    revalidatePath(`/b/${tenantId}/catalog`, 'layout');
+    return { ok: 'Prices saved' };
+  });
+}
+
+/** The supplier form has numbered rows; a row without a supplier is dropped. */
+export async function setVariantSuppliers(tenantId: string, variantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  return guard(async () => {
+    const primary = str(form, 'primary');
+    const suppliers = [];
+    for (let i = 0; i < 10; i++) {
+      const supplierId = str(form, `s${i}.supplier`);
+      if (!supplierId) continue;
+      suppliers.push({
+        supplierId,
+        supplierSku: str(form, `s${i}.sku`) ?? null,
+        costMinor: money(form, `s${i}.cost`, 'Supplier cost', false) ?? null,
+        isPrimary: primary === String(i),
+      });
+    }
+    if (new Set(suppliers.map((s) => s.supplierId)).size !== suppliers.length) throw new FormError('Each supplier can only be listed once');
+    if (suppliers.length && !suppliers.some((s) => s.isPrimary)) suppliers[0].isPrimary = true;
+    await api(`/catalog/variants/${variantId}/suppliers`, { tenantId, method: 'PUT', body: { suppliers } });
+    revalidatePath(`/b/${tenantId}/catalog`, 'layout');
+    return { ok: 'Suppliers saved' };
+  });
+}
+
+function whole(form: FormData, key: string, label: string): number | null {
+  const raw = str(form, key);
+  if (raw === undefined) return null;
+  if (!/^\d+$/.test(raw)) throw new FormError(`${label} must be a whole number`);
+  return Number(raw);
+}
+
+export async function setReorderPoints(tenantId: string, variantId: string, locationIds: string[], _: ActionState, form: FormData): Promise<ActionState> {
+  return guard(async () => {
+    const points = locationIds.map((locationId) => {
+      const reorderPoint = whole(form, `${locationId}.point`, 'Reorder point');
+      const reorderQuantity = whole(form, `${locationId}.qty`, 'Reorder quantity');
+      if (reorderQuantity === 0) throw new FormError('Reorder quantity must be at least 1');
+      return { locationId, reorderPoint, reorderQuantity };
+    });
+    await api(`/catalog/variants/${variantId}/reorder-points`, { tenantId, method: 'PUT', body: { points } });
+    revalidatePath(`/b/${tenantId}`, 'layout');
+    return { ok: 'Reorder points saved' };
+  });
+}
+
+export async function renamePriceLevels(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  return guard(async () => {
+    const levels = [2, 3, 4, 5].map((level) => ({ level, name: str(form, `level${level}`) ?? `Price ${level}` }));
+    await api('/catalog/price-levels', { tenantId, method: 'PUT', body: { levels } });
+    revalidatePath(`/b/${tenantId}`, 'layout');
+    return { ok: 'Price level names saved' };
   });
 }
