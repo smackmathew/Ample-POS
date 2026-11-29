@@ -74,7 +74,13 @@ export class PurchasingService {
     await this.checkDraft(input);
     await this.db.tx
       .update(schema.purchaseOrders)
-      .set({ supplierId: input.supplierId, locationId: input.locationId, note: input.note ?? null, expectedOn: input.expectedOn ?? null, updatedAt: new Date() })
+      .set({
+        supplierId: input.supplierId,
+        locationId: input.locationId,
+        note: input.note ?? null,
+        expectedOn: input.expectedOn ?? null,
+        updatedAt: new Date(),
+      })
       .where(eq(schema.purchaseOrders.id, id));
     await this.db.tx.delete(schema.purchaseOrderLines).where(eq(schema.purchaseOrderLines.purchaseOrderId, id));
     await this.writeLines(id, input.lines);
@@ -85,9 +91,15 @@ export class PurchasingService {
   async markOrdered(id: string) {
     const order = await this.lock(id);
     if (order.status !== 'draft') throw new ConflictException('This order was already placed');
-    const lines = await this.db.tx.select({ id: schema.purchaseOrderLines.id }).from(schema.purchaseOrderLines).where(eq(schema.purchaseOrderLines.purchaseOrderId, id));
+    const lines = await this.db.tx
+      .select({ id: schema.purchaseOrderLines.id })
+      .from(schema.purchaseOrderLines)
+      .where(eq(schema.purchaseOrderLines.purchaseOrderId, id));
     if (!lines.length) throw new BadRequestException('Add at least one item before ordering');
-    await this.db.tx.update(schema.purchaseOrders).set({ status: 'ordered', orderedAt: new Date(), updatedAt: new Date() }).where(eq(schema.purchaseOrders.id, id));
+    await this.db.tx
+      .update(schema.purchaseOrders)
+      .set({ status: 'ordered', orderedAt: new Date(), updatedAt: new Date() })
+      .where(eq(schema.purchaseOrders.id, id));
     await this.events.record('purchase_order.ordered', { type: 'purchase_order', id }, { number: order.number });
   }
 
@@ -124,7 +136,9 @@ export class PurchasingService {
       note: input.note ?? null,
       createdBy: currentUserId(),
     });
-    await this.db.tx.insert(schema.purchaseOrderReceiptLines).values(received.map((r) => ({ tenantId: order.tenantId, receiptId: input.id, lineId: r.lineId, quantity: r.quantity })));
+    await this.db.tx
+      .insert(schema.purchaseOrderReceiptLines)
+      .values(received.map((r) => ({ tenantId: order.tenantId, receiptId: input.id, lineId: r.lineId, quantity: r.quantity })));
     for (const r of received) {
       await this.db.tx
         .update(schema.purchaseOrderLines)
@@ -144,11 +158,15 @@ export class PurchasingService {
       .update(schema.purchaseOrders)
       .set({ status: complete ? 'received' : 'partially_received', closedAt: complete ? new Date() : null, updatedAt: new Date() })
       .where(eq(schema.purchaseOrders.id, id));
-    await this.events.record('purchase_order.received', { type: 'purchase_order', id }, {
-      receiptId: input.id,
-      complete,
-      lines: received.map((r) => ({ variantId: byId.get(r.lineId)!.variantId, quantity: r.quantity })),
-    });
+    await this.events.record(
+      'purchase_order.received',
+      { type: 'purchase_order', id },
+      {
+        receiptId: input.id,
+        complete,
+        lines: received.map((r) => ({ variantId: byId.get(r.lineId)!.variantId, quantity: r.quantity })),
+      },
+    );
     return this.get(id);
   }
 
@@ -156,7 +174,10 @@ export class PurchasingService {
   async close(id: string) {
     const order = await this.lock(id);
     if (order.status !== 'partially_received') throw new ConflictException('Only partly received orders can be closed. Cancel an order nothing arrived for.');
-    await this.db.tx.update(schema.purchaseOrders).set({ status: 'received', closedAt: new Date(), updatedAt: new Date() }).where(eq(schema.purchaseOrders.id, id));
+    await this.db.tx
+      .update(schema.purchaseOrders)
+      .set({ status: 'received', closedAt: new Date(), updatedAt: new Date() })
+      .where(eq(schema.purchaseOrders.id, id));
     await this.events.audit('purchase_order.closed', { type: 'purchase_order', id });
     return this.get(id);
   }
@@ -165,7 +186,10 @@ export class PurchasingService {
     const order = await this.lock(id);
     if (order.status === 'canceled') return this.get(id);
     if (order.status !== 'draft' && order.status !== 'ordered') throw new ConflictException('Part of this order already arrived. Close it instead.');
-    await this.db.tx.update(schema.purchaseOrders).set({ status: 'canceled', closedAt: new Date(), updatedAt: new Date() }).where(eq(schema.purchaseOrders.id, id));
+    await this.db.tx
+      .update(schema.purchaseOrders)
+      .set({ status: 'canceled', closedAt: new Date(), updatedAt: new Date() })
+      .where(eq(schema.purchaseOrders.id, id));
     await this.events.audit('purchase_order.canceled', { type: 'purchase_order', id });
     return this.get(id);
   }
@@ -190,7 +214,10 @@ export class PurchasingService {
         quantityOrdered: l.quantityOrdered,
         quantityReceived: l.quantityReceived,
         unitCostMinor: l.unitCostMinor,
-        onHand: sql<number>`coalesce((select on_hand from stock_levels sl where sl.variant_id = ${l.variantId} and sl.location_id = ${row.order.locationId}), 0)`.mapWith(Number),
+        onHand:
+          sql<number>`coalesce((select on_hand from stock_levels sl where sl.variant_id = ${l.variantId} and sl.location_id = ${row.order.locationId}), 0)`.mapWith(
+            Number,
+          ),
       })
       .from(l)
       .innerJoin(schema.productVariants, eq(schema.productVariants.id, l.variantId))
@@ -216,7 +243,10 @@ export class PurchasingService {
       reference: `PO-${row.order.number}`,
       supplier: { id: supplier.id, name: supplier.name, email: supplier.email, contactName: supplier.contactName, phone: supplier.phone },
       locationName: row.locationName,
-      lines: lines.map(({ productName, variantName, ...line }) => ({ ...line, description: variantName === 'Default' ? productName : `${productName} — ${variantName}` })),
+      lines: lines.map(({ productName, variantName, ...line }) => ({
+        ...line,
+        description: variantName === 'Default' ? productName : `${productName} — ${variantName}`,
+      })),
       totalMinor: lines.reduce((n, x) => n + x.unitCostMinor * x.quantityOrdered, 0),
       receipts,
     };
@@ -252,7 +282,87 @@ export class PurchasingService {
       )
       .orderBy(sql`coalesce(sl.on_hand, 0)`, asc(schema.products.name))
       .limit(200);
-    return rows.map(({ productName, variantName, ...r }) => ({ ...r, description: variantName === 'Default' ? productName : `${productName} — ${variantName}` }));
+    return rows.map(({ productName, variantName, ...r }) => ({
+      ...r,
+      description: variantName === 'Default' ? productName : `${productName} — ${variantName}`,
+    }));
+  }
+
+  /**
+   * What to reorder at a location: items at or below their reorder point once open
+   * orders (drafts included) are counted, grouped by their main supplier (or any
+   * supplier that sells them). Suggests the reorder quantity, or enough to get back
+   * above the reorder point when none is set.
+   */
+  async reorderSuggestions(locationId: string) {
+    const rows = await this.db.tx.execute<{
+      variant_id: string;
+      product_name: string;
+      variant_name: string;
+      sku: string | null;
+      cost_minor: string | null;
+      on_hand: string;
+      on_order: string;
+      reorder_point: string;
+      reorder_quantity: string | null;
+      supplier_id: string | null;
+      supplier_name: string | null;
+      supplier_sku: string | null;
+      supplier_cost_minor: string | null;
+    }>(sql`
+      select v.id as variant_id, p.name as product_name, v.name as variant_name, v.sku, v.cost_minor,
+             coalesce(sl.on_hand, 0) as on_hand,
+             coalesce((select sum(pl.quantity_ordered - pl.quantity_received)
+                         from purchase_order_lines pl join purchase_orders po on po.id = pl.purchase_order_id
+                        where pl.variant_id = v.id and po.location_id = rp.location_id
+                          and po.status in ('draft', 'ordered', 'partially_received')), 0) as on_order,
+             rp.reorder_point, rp.reorder_quantity,
+             sp.supplier_id, s.name as supplier_name, sp.supplier_sku, sp.cost_minor as supplier_cost_minor
+        from reorder_points rp
+        join product_variants v on v.id = rp.variant_id
+        join products p on p.id = v.product_id
+        left join stock_levels sl on sl.variant_id = v.id and sl.location_id = rp.location_id
+        left join lateral (
+          select sp.* from supplier_products sp join suppliers s2 on s2.id = sp.supplier_id
+           where sp.variant_id = v.id and s2.archived_at is null
+           order by sp.is_primary desc, sp.cost_minor asc nulls last limit 1
+        ) sp on true
+        left join suppliers s on s.id = sp.supplier_id
+       where rp.location_id = ${locationId}
+         and v.track_inventory and v.status = 'active' and p.status = 'active'
+       order by p.name, v.name
+    `);
+    const n = (x: string | null) => (x === null ? null : Number(x));
+    const items = rows
+      .map((r) => {
+        const onHand = Number(r.on_hand);
+        const onOrder = Number(r.on_order);
+        const reorderPoint = Number(r.reorder_point);
+        const reorderQuantity = n(r.reorder_quantity);
+        return {
+          variantId: r.variant_id,
+          description: r.variant_name === 'Default' ? r.product_name : `${r.product_name} — ${r.variant_name}`,
+          sku: r.sku,
+          supplierId: r.supplier_id,
+          supplierName: r.supplier_name,
+          supplierSku: r.supplier_sku,
+          unitCostMinor: n(r.supplier_cost_minor) ?? n(r.cost_minor) ?? 0,
+          onHand,
+          onOrder,
+          reorderPoint,
+          reorderQuantity,
+          suggestedQuantity: reorderQuantity ?? Math.max(1, reorderPoint - onHand - onOrder + 1),
+        };
+      })
+      .filter((i) => i.onHand + i.onOrder <= i.reorderPoint);
+    const groups = new Map<string, { supplier: { id: string; name: string } | null; items: typeof items }>();
+    for (const i of items) {
+      const key = i.supplierId ?? '';
+      if (!groups.has(key)) groups.set(key, { supplier: i.supplierId ? { id: i.supplierId, name: i.supplierName! } : null, items: [] });
+      groups.get(key)!.items.push(i);
+    }
+    // Suppliers by name, then the items nobody supplies yet.
+    return [...groups.values()].sort((a, b) => (!a.supplier ? 1 : !b.supplier ? -1 : a.supplier.name.localeCompare(b.supplier.name)));
   }
 
   private async lock(id: string): Promise<Order> {
@@ -272,7 +382,8 @@ export class PurchasingService {
       .from(schema.locations)
       .where(and(eq(schema.locations.id, input.locationId), isNull(schema.locations.archivedAt)));
     if (!location) throw new BadRequestException('Choose an open location');
-    if (new Set(input.lines.map((l) => l.variantId)).size !== input.lines.length) throw new BadRequestException('Each item may appear once; change its quantity instead');
+    if (new Set(input.lines.map((l) => l.variantId)).size !== input.lines.length)
+      throw new BadRequestException('Each item may appear once; change its quantity instead');
     if (!input.lines.length) return;
     const ids = input.lines.map((l) => l.variantId);
     const variants = await this.db.tx

@@ -11,7 +11,13 @@ import { ZodPipe } from '../core/zod';
 import { PurchasingService } from './purchasing.service';
 
 const uuid = z.string().uuid();
-const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || null);
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .optional()
+    .transform((v) => v || null);
 
 const supplierBody = z.object({
   name: z.string().trim().min(1, 'Enter the supplier’s name').max(120),
@@ -53,10 +59,14 @@ const listQuery = z.object({
 const orderBody = z.object({ email: z.boolean().default(false), message: z.string().trim().max(2000).optional() });
 const receiveBody = z.object({
   id: uuid,
-  lines: z.array(z.object({ lineId: uuid, quantity: z.number().int().min(0).max(1_000_000) })).min(1).max(500),
+  lines: z
+    .array(z.object({ lineId: uuid, quantity: z.number().int().min(0).max(1_000_000) }))
+    .min(1)
+    .max(500),
   updateCosts: z.boolean().default(true),
   note: optionalText(500),
 });
+const reorderQuery = z.object({ locationId: uuid });
 const lowStockQuery = z.object({ locationId: uuid, atOrBelow: z.coerce.number().int().min(0).max(100_000).default(0) });
 
 @Controller('suppliers')
@@ -80,7 +90,10 @@ export class SuppliersController {
         phone: s.phone,
         notes: s.notes,
         archivedAt: s.archivedAt,
-        openOrders: sql<number>`(select count(*) from purchase_orders po where po.supplier_id = suppliers.id and po.status in ('ordered', 'partially_received'))`.mapWith(Number),
+        openOrders:
+          sql<number>`(select count(*) from purchase_orders po where po.supplier_id = suppliers.id and po.status in ('ordered', 'partially_received'))`.mapWith(
+            Number,
+          ),
       })
       .from(s)
       .where(archived === 'true' ? undefined : isNull(s.archivedAt))
@@ -152,7 +165,10 @@ export class PurchaseOrdersController {
         expectedOn: po.expectedOn,
         orderedAt: po.orderedAt,
         createdAt: po.createdAt,
-        totalMinor: sql<number>`(select coalesce(sum(unit_cost_minor * quantity_ordered), 0) from purchase_order_lines l where l.purchase_order_id = purchase_orders.id)`.mapWith(Number),
+        totalMinor:
+          sql<number>`(select coalesce(sum(unit_cost_minor * quantity_ordered), 0) from purchase_order_lines l where l.purchase_order_id = purchase_orders.id)`.mapWith(
+            Number,
+          ),
         itemCount: sql<number>`(select count(*) from purchase_order_lines l where l.purchase_order_id = purchase_orders.id)`.mapWith(Number),
       })
       .from(po)
@@ -168,6 +184,13 @@ export class PurchaseOrdersController {
       .orderBy(desc(po.number))
       .limit(q.limit);
     return rows.map((r) => ({ ...r, reference: `PO-${r.number}` }));
+  }
+
+  /** Items at or below their reorder point at a location, grouped by supplier. */
+  @RequirePermission('purchasing.manage')
+  @Get('reorder')
+  reorder(@Query(new ZodPipe(reorderQuery)) q: z.infer<typeof reorderQuery>) {
+    return this.purchasing.reorderSuggestions(q.locationId);
   }
 
   @RequirePermission('purchasing.manage')
@@ -201,7 +224,8 @@ export class PurchaseOrdersController {
   async order(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(orderBody)) body: z.infer<typeof orderBody>) {
     let emailedTo: string | null = null;
     if (body.email) {
-      if (!this.mailer.enabled) throw new ConflictException({ code: 'email_off', message: 'Email isn’t set up, so mark the order as placed and send it yourself.' });
+      if (!this.mailer.enabled)
+        throw new ConflictException({ code: 'email_off', message: 'Email isn’t set up, so mark the order as placed and send it yourself.' });
       const draft = await this.purchasing.get(id);
       if (!draft.supplier.email) throw new ConflictException('Add an email address for this supplier first');
       emailedTo = draft.supplier.email;
@@ -254,7 +278,9 @@ export function orderEmail(order: OrderView, tenant: { name: string; currency: s
     ...(order.expectedOn ? [`Needed by: ${order.expectedOn}`] : []),
     ...(order.note ? [`Note: ${order.note}`] : []),
     '',
-    ...order.lines.map((l) => `${l.quantityOrdered} × ${l.description}${l.sku ? ` (${l.sku})` : ''} @ ${money(l.unitCostMinor)} = ${money(l.unitCostMinor * l.quantityOrdered)}`),
+    ...order.lines.map(
+      (l) => `${l.quantityOrdered} × ${l.description}${l.sku ? ` (${l.sku})` : ''} @ ${money(l.unitCostMinor)} = ${money(l.unitCostMinor * l.quantityOrdered)}`,
+    ),
     '',
     `Total: ${money(order.totalMinor)}`,
     '',
