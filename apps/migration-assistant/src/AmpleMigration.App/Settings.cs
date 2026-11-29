@@ -11,7 +11,7 @@ namespace AmpleMigration.App;
 /// </summary>
 public sealed class Settings
 {
-    public string Site { get; set; } = "https://ample-pos.onrender.com";
+    public string Site { get; set; } = "https://amplepos.net";
     public string? TenantId { get; set; }
     public string? BusinessName { get; set; }
     public string? ProtectedKey { get; set; }
