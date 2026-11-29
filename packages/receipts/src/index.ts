@@ -44,6 +44,8 @@ export interface Receipt {
     giftCard?: { last4: string; balanceMinor: number } | null;
   }[];
   refunds: { createdAt: string; amountMinor: number; reason: string | null }[];
+  /** The customer's pricing this sale used: a price level's name, and their discount %. */
+  pricing?: { levelName: string | null; discountBps: number | null } | null;
   /** The customer's balances after this sale, when it used their store credit or charge account (or paid on it). */
   account?: { storeCreditMinor: number | null; chargeMinor: number | null } | null;
 }
@@ -112,6 +114,7 @@ function receiptRows(r: Receipt) {
   }));
   const points = (n: number) => `${n.toLocaleString('en-US')} point${n === 1 || n === -1 ? '' : 's'}`;
   const footer = [
+    r.pricing ? customerPricingNote(r.pricing) : null,
     r.discountMinor > 0 ? `You saved ${money(r.discountMinor)}` : null,
     r.loyalty ? `${r.loyalty.earned > 0 ? `You earned ${points(r.loyalty.earned)}. ` : ''}Balance: ${points(r.loyalty.balance)}` : null,
     r.business.footer,
@@ -186,3 +189,9 @@ export function receiptText(r: Receipt, width = 40): string {
 }
 
 export * from './printing';
+
+/** "Wholesale prices · 10% customer discount" */
+export function customerPricingNote(p: { levelName: string | null; discountBps: number | null }): string {
+  const pct = p.discountBps ? `${(p.discountBps / 100).toFixed(p.discountBps % 100 === 0 ? 0 : 2)}% customer discount` : null;
+  return [p.levelName ? `${p.levelName} prices` : null, pct].filter(Boolean).join(' · ');
+}

@@ -318,6 +318,9 @@ export const sales = pgTable('sales', {
   totalMinor: money('total_minor').notNull(),
   taxRateBps: integer('tax_rate_bps').notNull(),
   receiptNumber: bigint('receipt_number', { mode: 'number' }),
+  /** The customer's price level and discount % this sale was priced with (null: none). */
+  priceLevel: smallint('price_level'),
+  customerDiscountBps: integer('customer_discount_bps'),
   customerId: uuid('customer_id'),
   rewardMinor: money('reward_minor').notNull().default(0),
   rewardPoints: integer('reward_points').notNull().default(0),
@@ -346,6 +349,10 @@ export const saleLines = pgTable('sale_lines', {
   discountMinor: money('discount_minor').notNull().default(0),
   /** This line's share of a loyalty reward; already part of discountMinor. */
   rewardMinor: money('reward_minor').notNull().default(0),
+  /** The level (2-5) whose price was used; null for the regular price. */
+  priceLevel: smallint('price_level'),
+  /** The customer's discount % on this line; already part of discountMinor. */
+  customerDiscountMinor: money('customer_discount_minor').notNull().default(0),
   taxMinor: money('tax_minor').notNull(),
   totalMinor: money('total_minor').notNull(),
   trackInventory: boolean('track_inventory').notNull(),

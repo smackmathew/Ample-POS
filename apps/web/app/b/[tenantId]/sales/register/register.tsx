@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from 'react';
 import { formatMoney, parseMoney } from '@/lib/money';
-import { estimateLine } from '@/lib/pricing';
+import { estimateCustomerDiscount, estimateLine, formatPercent } from '@/lib/pricing';
 import { PAYMENT_METHOD_LABELS, type Sale } from '@/lib/types';
 import { emailReceiptToCustomer, type CustomerPick } from '../../customer-actions';
 import { redeemReward, removeReward } from '../../loyalty-actions';
@@ -12,6 +12,7 @@ import {
   cardStep,
   createSale,
   customerAccounts,
+  customerPricing,
   findProducts,
   payCash,
   payFromAccount,
@@ -19,6 +20,7 @@ import {
   startCard,
   voidSale,
   type CatalogHit,
+  type CustomerPricing,
 } from '../../sales-actions';
 import { CustomerPicker } from '../customer-picker';
 
@@ -69,6 +71,8 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
   const [owed, setOwed] = useState<{ storeCreditMinor: number; chargeMinor: number; chargeLimitMinor: number | null } | null>(null);
   const [accountPay, setAccountPay] = useState<number | null>(null);
   const [accountPayInput, setAccountPayInput] = useState('');
+  // The picked customer's price level and discount, for the cart's preview.
+  const [pricing, setPricing] = useState<CustomerPricing | null>(null);
   const [pending, startTransition] = useTransition();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -80,17 +84,44 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
       else setError(result.error);
     });
 
+  // Each line at the customer's prices: their level's price where the item has one, then their discount % after the cashier's.
+  const priced = useMemo(
+    () =>
+      cart.map((l) => {
+        const unit = pricing?.prices[l.variantId] ?? l.priceMinor;
+        const gross = unit * l.quantity;
+        const customerDiscount = estimateCustomerDiscount(gross - Math.min(l.discountMinor, gross), pricing?.discountBps ?? null);
+        return { ...l, unit, gross, onLevel: pricing?.prices[l.variantId] !== undefined, customerDiscount };
+      }),
+    [cart, pricing],
+  );
+
   const estimate = useMemo(() => {
-    const lines = cart.map((l) => estimateLine(l.priceMinor, l.quantity, l.discountMinor, taxRateBps));
+    const lines = priced.map((l) => estimateLine(l.unit, l.quantity, Math.min(l.discountMinor + l.customerDiscount, l.gross), taxRateBps));
     return {
-      subtotal: cart.reduce((n, l) => n + l.priceMinor * l.quantity, 0),
-      discount: cart.reduce((n, l) => n + l.discountMinor, 0),
+      subtotal: priced.reduce((n, l) => n + l.gross, 0),
+      discount: priced.reduce((n, l) => n + l.discountMinor, 0),
+      customerDiscount: priced.reduce((n, l) => n + l.customerDiscount, 0),
       tax: lines.reduce((n, l) => n + l.taxMinor, 0),
       // Gift cards aren't taxed.
       total: lines.reduce((n, l) => n + l.totalMinor, 0) + cards.reduce((n, c) => n + c.amountMinor, 0) + (accountPay ?? 0),
       cards: cards.reduce((n, c) => n + c.amountMinor, 0),
     };
-  }, [cart, cards, accountPay, taxRateBps]);
+  }, [priced, cards, accountPay, taxRateBps]);
+
+  // The customer's prices for what's in the cart.
+  const cartKey = cart
+    .map((l) => l.variantId)
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!customer) return setPricing(null);
+    let live = true;
+    customerPricing(tenantId, customer.id, cartKey ? cartKey.split(',') : []).then((r) => live && setPricing(r.ok ? r.data : null));
+    return () => {
+      live = false;
+    };
+  }, [customer, cartKey, tenantId]);
 
   // Look up what the customer has on account; a payment on account belongs to them alone.
   useEffect(() => {
@@ -440,11 +471,20 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
               </tr>
             </thead>
             <tbody>
-              {cart.map((l) => (
+              {priced.map((l) => (
                 <tr key={l.variantId} className="border-t border-stone-100">
                   <td className="py-2">
                     {l.label}
-                    <div className="text-xs text-stone-500">{money(l.priceMinor)} each</div>
+                    <div className="text-xs text-stone-500">
+                      {l.onLevel ? (
+                        <>
+                          {money(l.unit)} each <span className="text-brand">{pricing?.levelName}</span>{' '}
+                          <span className="line-through">{money(l.priceMinor)}</span>
+                        </>
+                      ) : (
+                        `${money(l.priceMinor)} each`
+                      )}
+                    </div>
                   </td>
                   <td>
                     <div className="flex items-center gap-1">
@@ -466,8 +506,8 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                         defaultValue={l.discountMinor ? (l.discountMinor / 100).toFixed(2) : ''}
                         onBlur={(e) => {
                           const v = e.target.value.trim() ? parseMoney(e.target.value) : 0;
-                          if (v === null || v > l.priceMinor * l.quantity) {
-                            setError(`Discount on ${l.label} must be between 0 and ${money(l.priceMinor * l.quantity)}`);
+                          if (v === null || v > l.gross) {
+                            setError(`Discount on ${l.label} must be between 0 and ${money(l.gross)}`);
                             return;
                           }
                           setError('');
@@ -476,7 +516,7 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                       />
                     </td>
                   )}
-                  <td className="text-right tabular-nums">{money(l.priceMinor * l.quantity - l.discountMinor)}</td>
+                  <td className="text-right tabular-nums">{money(l.gross - l.discountMinor - l.customerDiscount)}</td>
                 </tr>
               ))}
               {cards.map((c) => (
@@ -563,6 +603,13 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
         {customers && (
           <div className="border-b border-stone-100 pb-3">
             <CustomerPicker tenantId={tenantId} value={customer} onChange={setCustomer} disabled={pending} />
+            {pricing && (pricing.levelName || pricing.discountBps) && (
+              <p className="mt-2 text-xs font-medium text-brand">
+                {[pricing.levelName && `${pricing.levelName} prices`, pricing.discountBps && `${formatPercent(pricing.discountBps)} off`]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
             {owed && (owed.storeCreditMinor > 0 || owed.chargeMinor !== 0 || owed.chargeLimitMinor !== null) && (
               <div className="mt-2 space-y-1 text-xs text-stone-600">
                 {owed.storeCreditMinor > 0 && <p>Store credit: {money(owed.storeCreditMinor)}</p>}
@@ -600,6 +647,9 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
         )}
         <Row label="Subtotal" value={money(estimate.subtotal)} />
         {estimate.discount > 0 && <Row label="Discounts" value={`−${money(estimate.discount)}`} />}
+        {estimate.customerDiscount > 0 && (
+          <Row label={`Customer discount ${formatPercent(pricing?.discountBps ?? 0)}`} value={`−${money(estimate.customerDiscount)}`} />
+        )}
         {estimate.cards > 0 && <Row label="Gift cards" value={money(estimate.cards)} />}
         {accountPay !== null && <Row label="Payment on account" value={money(accountPay)} />}
         <Row label="Tax" value={money(estimate.tax)} />
