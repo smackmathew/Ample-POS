@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ApiClient, Cart, CatalogIndex, Checkout, formatMoney, parseMoney, quickCashAmounts, rewardsUsable, type CardReader, type CatalogVariant, type CollectResult } from './index';
+import {
+  ApiClient,
+  Cart,
+  CatalogIndex,
+  Checkout,
+  formatMoney,
+  parseMoney,
+  quickCashAmounts,
+  rewardsUsable,
+  type CardReader,
+  type CatalogVariant,
+  type CollectResult,
+} from './index';
 
 const variant = (id: string, priceMinor: number, name = 'Default'): CatalogVariant => ({
   id,
@@ -14,7 +26,10 @@ const variant = (id: string, priceMinor: number, name = 'Default'): CatalogVaria
 
 describe('Cart', () => {
   it('adds, merges repeat scans, changes quantities and totals before tax', () => {
-    let cart = Cart.empty().add(variant('a', 350)).add(variant('b', 1200, 'Large')).add(variant('a', 350));
+    let cart = Cart.empty()
+      .add(variant('a', 350))
+      .add(variant('b', 1200, 'Large'))
+      .add(variant('a', 350));
     expect(cart.lines.map((l) => [l.label, l.quantity])).toEqual([
       ['Item a', 2],
       ['Item b — Large', 1],
@@ -64,7 +79,15 @@ function fakeServer() {
     pendingMinor: 0,
     dueMinor: 1100,
     lines: [],
-    payments: [] as { id: string; method: 'card' | 'cash'; status: 'pending' | 'succeeded' | 'canceled'; amountMinor: number; tenderedMinor: number | null; changeMinor: number | null; lastError: string | null }[],
+    payments: [] as {
+      id: string;
+      method: 'card' | 'cash';
+      status: 'pending' | 'succeeded' | 'canceled';
+      amountMinor: number;
+      tenderedMinor: number | null;
+      changeMinor: number | null;
+      lastError: string | null;
+    }[],
   };
   const state = { processorOutcome: 'pending' as 'pending' | 'succeeded', declineMessage: null as string | null, dropSyncs: 0, calls: [] as string[] };
   const complete = () => {
@@ -83,7 +106,15 @@ function fakeServer() {
       if (!p) {
         p =
           body.method === 'cash'
-            ? { id: body.id, method: 'cash', status: 'succeeded', amountMinor: Math.min(body.tenderedMinor, sale.dueMinor), tenderedMinor: body.tenderedMinor, changeMinor: Math.max(0, body.tenderedMinor - sale.dueMinor), lastError: null }
+            ? {
+                id: body.id,
+                method: 'cash',
+                status: 'succeeded',
+                amountMinor: Math.min(body.tenderedMinor, sale.dueMinor),
+                tenderedMinor: body.tenderedMinor,
+                changeMinor: Math.max(0, body.tenderedMinor - sale.dueMinor),
+                lastError: null,
+              }
             : { id: body.id, method: 'card', status: 'pending', amountMinor: sale.dueMinor, tenderedMinor: null, changeMinor: null, lastError: null };
         sale.payments.push(p);
         complete();
@@ -191,9 +222,12 @@ describe('Checkout customers', () => {
       const path = new URL(url).pathname;
       calls.push(`${init?.method} ${path}`);
       if (path === '/customers' && init?.method === 'POST') {
-        return new Response(JSON.stringify({ code: 'customer_exists', message: 'Ana already has this email', customer: { id: 'c-1', name: 'Ana' } }), { status: 409 });
+        return new Response(JSON.stringify({ code: 'customer_exists', message: 'Ana already has this email', customer: { id: 'c-1', name: 'Ana' } }), {
+          status: 409,
+        });
       }
-      if (path === '/customers/c-1') return new Response(JSON.stringify({ id: 'c-1', name: 'Ana', email: 'ana@example.com', phone: null, visits: 3, sales: [] }));
+      if (path === '/customers/c-1')
+        return new Response(JSON.stringify({ id: 'c-1', name: 'Ana', email: 'ana@example.com', phone: null, visits: 3, sales: [] }));
       return new Response('{}', { status: 404 });
     }) as unknown as typeof fetch;
     const checkout = new Checkout(new ApiClient({ baseUrl: 'http://pos.test', fetch: impl }), () => 'id');
@@ -205,7 +239,10 @@ describe('Checkout customers', () => {
   it('knows whether this person can use customers', async () => {
     const tenant = (modules: string[], permissions: string[]) =>
       new Checkout(
-        new ApiClient({ baseUrl: 'http://pos.test', fetch: (async () => new Response(JSON.stringify({ enabledModules: modules, membership: { permissions } }))) as unknown as typeof fetch }),
+        new ApiClient({
+          baseUrl: 'http://pos.test',
+          fetch: (async () => new Response(JSON.stringify({ enabledModules: modules, membership: { permissions } }))) as unknown as typeof fetch,
+        }),
         () => 'id',
       );
     expect(await tenant(['pos', 'customers'], ['customers.use']).customersAvailable()).toBe(true);
@@ -222,5 +259,14 @@ describe('rewardsUsable', () => {
     expect(rewardsUsable({ subtotalMinor: 1200, discountMinor: 100, loyalty })).toBe(2);
     expect(rewardsUsable({ subtotalMinor: 400, discountMinor: 0, loyalty })).toBe(0);
     expect(rewardsUsable({ subtotalMinor: 5000, discountMinor: 0, loyalty: null })).toBe(0);
+  });
+  it('carries a payment on account through cart changes', () => {
+    const cart = Cart.empty().withAccountPayment(5000);
+    expect(cart.isEmpty).toBe(false);
+    const more = cart.add(variant('a', 350)).setQuantity('a', 2);
+    expect(more.accountPaymentMinor).toBe(5000);
+    expect(more.subtotalMinor).toBe(700);
+    expect(more.withAccountPayment(null).accountPaymentMinor).toBeNull();
+    expect(Cart.empty().withAccountPayment(0).isEmpty).toBe(true);
   });
 });

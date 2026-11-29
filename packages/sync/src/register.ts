@@ -15,17 +15,31 @@ export interface CartLine {
  * server prices the sale (tax, rounding) when it is created.
  */
 export class Cart {
-  private constructor(readonly lines: readonly CartLine[]) {}
+  /** `accountPaymentMinor`: a payment on the customer's charge account, rung up like an item. */
+  private constructor(
+    readonly lines: readonly CartLine[],
+    readonly accountPaymentMinor: number | null = null,
+  ) {}
 
   static empty(): Cart {
     return new Cart([]);
+  }
+
+  /** Adds (or, with null, removes) a payment on the customer's charge account. */
+  withAccountPayment(amountMinor: number | null): Cart {
+    return new Cart(this.lines, amountMinor && amountMinor > 0 ? amountMinor : null);
+  }
+
+  /** Nothing to charge: no items and no payment on account. */
+  get isEmpty(): boolean {
+    return !this.lines.length && this.accountPaymentMinor === null;
   }
 
   /** Scanning the same item again adds one more of it. */
   add(v: CatalogVariant, quantity = 1): Cart {
     const existing = this.lines.find((l) => l.variantId === v.id);
     if (existing) return this.setQuantity(v.id, existing.quantity + quantity);
-    return new Cart([...this.lines, { variantId: v.id, label: variantLabel(v), unitMinor: v.priceMinor, quantity }]);
+    return new Cart([...this.lines, { variantId: v.id, label: variantLabel(v), unitMinor: v.priceMinor, quantity }], this.accountPaymentMinor);
   }
 
   /** Zero or less removes the line. */
@@ -33,6 +47,7 @@ export class Cart {
     const q = Math.min(10_000, Math.floor(quantity));
     return new Cart(
       q > 0 ? this.lines.map((l) => (l.variantId === variantId ? { ...l, quantity: q } : l)) : this.lines.filter((l) => l.variantId !== variantId),
+      this.accountPaymentMinor,
     );
   }
 
@@ -220,12 +235,21 @@ export class Checkout {
     return this.api.post('/sales', {
       id: saleId,
       registerSessionId,
-      lines: cart.lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
+      lines: [
+        ...cart.lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
+        ...(cart.accountPaymentMinor ? [{ accountPayment: { amountMinor: cart.accountPaymentMinor } }] : []),
+      ],
       ...(customerId ? { customerId } : {}),
     });
   }
 
   // Customers ----------------------------------------------------------------------
+
+  /** A customer's store credit and charge account (null limit: no charge account). */
+  async customerAccounts(customerId: string): Promise<{ storeCreditMinor: number; chargeMinor: number; chargeLimitMinor: number | null }> {
+    const c = await this.api.get<{ accounts: { storeCreditMinor: number; chargeMinor: number }; chargeLimitMinor: number | null }>(`/customers/${customerId}`);
+    return { ...c.accounts, chargeLimitMinor: c.chargeLimitMinor };
+  }
 
   /** Spends the customer's points for money off an unpaid sale. */
   redeemReward(saleId: string, rewards = 1): Promise<Sale> {
