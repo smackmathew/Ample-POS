@@ -13,7 +13,15 @@ services:
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     autoDeploy: true
+    # The site's own domain. Render adds www.amplepos.net too, redirecting it here,
+    # and issues the HTTPS certificate once DNS points at Render.
+    domains:
+      - amplepos.net
     envVars:
+      # The address in emailed links (sign-up, password reset), device pairing,
+      # webhooks and the Migration Assistant. The onrender.com address keeps working.
+      - key: PUBLIC_URL
+        value: https://amplepos.net
       - key: ADMIN_DATABASE_URL
         fromDatabase:
           name: ample-pos-db

@@ -60,7 +60,7 @@ export default async function ApiGuidePage() {
           Send the key as a bearer token to <Code>https://&lt;your Ample POS address&gt;/api</Code>. The dashboard shows the exact address. You don’t need a business ID header:
           the key already says which business it’s for.
         </p>
-        <Pre>{`curl https://ample-pos.onrender.com/api/catalog/products?limit=50 \\
+        <Pre>{`curl https://amplepos.net/api/catalog/products?limit=50 \\
   -H "Authorization: Bearer ak_..."`}</Pre>
         <ul className="list-disc space-y-1 pl-5">
           <li>Money is in cents: <Code>priceMinor: 1250</Code> is $12.50.</li>
