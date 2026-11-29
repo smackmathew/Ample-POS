@@ -1,5 +1,5 @@
 import type { Receipt } from '@pos/receipts';
-import { formatMoney, parseMoney, quickCashAmounts, rewardsUsable, type CardOutcome, type Sale } from '@pos/sync';
+import { chargeRoom, formatMoney, parseMoney, quickCashAmounts, rewardsUsable, storeCreditUsable, type CardOutcome, type Sale } from '@pos/sync';
 import { router, Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, Text, View } from 'react-native';
@@ -19,7 +19,7 @@ export default function Pay() {
   const [change, setChange] = useState<number | null>(null);
   // Reused after a decline so "Try again" resumes the same card payment.
   const [cardPaymentId, setCardPaymentId] = useState(newId);
-  const [busy, setBusy] = useState<'cash' | 'card' | 'void' | 'reward' | 'gift' | null>(null);
+  const [busy, setBusy] = useState<'cash' | 'card' | 'void' | 'reward' | 'gift' | 'account' | null>(null);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
@@ -36,9 +36,7 @@ export default function Pay() {
 
   if (!sale) {
     return (
-      <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center' }]}>
-        {error ? <ErrorText>{error}</ErrorText> : <ActivityIndicator />}
-      </View>
+      <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center' }]}>{error ? <ErrorText>{error}</ErrorText> : <ActivityIndicator />}</View>
     );
   }
 
@@ -50,7 +48,7 @@ export default function Pay() {
 
   if (sale.status === 'completed') return <Paid sale={sale} change={change} onNewSale={finish} />;
 
-  const run = async (kind: 'cash' | 'card' | 'reward' | 'gift', fn: () => Promise<void>) => {
+  const run = async (kind: 'cash' | 'card' | 'reward' | 'gift' | 'account', fn: () => Promise<void>) => {
     setBusy(kind);
     setError('');
     try {
@@ -105,8 +103,12 @@ export default function Pay() {
     }
   };
   const nothingTaken = sale.paidMinor === 0;
-  // Gift card payments go back on the card when a sale is canceled; cash and card don't.
-  const canCancel = sale.payments.every((p) => p.status !== 'succeeded' || p.method === 'gift_card');
+  // Gift card and store credit go back, and charges come off the account, when a sale is canceled; cash and card don't.
+  const canCancel = sale.payments.every((p) => p.status !== 'succeeded' || p.method === 'gift_card' || p.method === 'store_credit' || p.method === 'charge');
+  const credit = storeCreditUsable(sale);
+  const room = chargeRoom(sale);
+  const accountPayments = sale.payments.filter((p) => (p.method === 'store_credit' || p.method === 'charge') && p.status === 'succeeded');
+  const firstName = sale.customer?.name.split(/\s+/)[0] ?? '';
   const cashMinor = parseMoney(tendered);
 
   return (
@@ -137,7 +139,13 @@ export default function Pay() {
               <Text>
                 Reward used: −{money(sale.rewardMinor)} ({sale.rewardPoints} points). {sale.loyalty.balance} points left.
               </Text>
-              <Button title="Take reward off" variant="secondary" busy={busy === 'reward'} disabled={!!busy} onPress={() => run('reward', async () => setSale(await checkout.removeReward(sale.id)))} />
+              <Button
+                title="Take reward off"
+                variant="secondary"
+                busy={busy === 'reward'}
+                disabled={!!busy}
+                onPress={() => run('reward', async () => setSale(await checkout.removeReward(sale.id)))}
+              />
             </>
           ) : (
             <>
@@ -185,7 +193,11 @@ export default function Pay() {
         <Text style={{ color: colors.warn }}>{terminal?.location.problem}</Text>
       ) : reader.cardReader ? (
         <View style={{ gap: 8 }}>
-          <Button title={busy === 'card' ? 'Waiting for card…' : `Charge card ${money(sale.dueMinor + sale.pendingMinor)}`} onPress={chargeCard} disabled={!!busy} />
+          <Button
+            title={busy === 'card' ? 'Waiting for card…' : `Charge card ${money(sale.dueMinor + sale.pendingMinor)}`}
+            onPress={chargeCard}
+            disabled={!!busy}
+          />
           {busy === 'card' && (
             <>
               {reader.message && <Text style={{ textAlign: 'center', fontSize: 16 }}>{reader.message}</Text>}
@@ -202,6 +214,43 @@ export default function Pay() {
         />
       )}
 
+      {(credit > 0 || room !== null || accountPayments.length > 0) && (
+        <>
+          <Text style={[styles.label, { marginTop: 8 }]}>{firstName.toUpperCase()}’S ACCOUNT</Text>
+          {accountPayments.map((p) => (
+            <View key={p.id} style={[styles.card, styles.row, { justifyContent: 'space-between' }]}>
+              <Text style={{ flex: 1 }}>
+                {p.method === 'store_credit' ? 'Store credit' : 'Charged to account'}: {money(p.amountMinor)}
+              </Text>
+              <Button
+                title="Undo"
+                variant="secondary"
+                disabled={!!busy}
+                onPress={() => run('account', async () => setSale(await checkout.undoGiftCard(sale.id, p.id)))}
+              />
+            </View>
+          ))}
+          {credit > 0 && (
+            <Button
+              title={`Use ${money(credit)} store credit`}
+              variant="secondary"
+              busy={busy === 'account'}
+              disabled={!!busy}
+              onPress={() => run('account', async () => setSale(await checkout.payFromAccount(sale.id, 'store_credit', credit)))}
+            />
+          )}
+          {room !== null && sale.dueMinor > 0 && (
+            <Button
+              title={room > 0 ? `Charge ${money(Math.min(room, sale.dueMinor))} to ${firstName}’s account` : `${firstName} is at their account limit`}
+              variant="secondary"
+              busy={busy === 'account'}
+              disabled={!!busy || room <= 0}
+              onPress={() => run('account', async () => setSale(await checkout.payFromAccount(sale.id, 'charge', Math.min(room, sale.dueMinor))))}
+            />
+          )}
+        </>
+      )}
+
       {giftCardsOn && (
         <>
           <Text style={[styles.label, { marginTop: 8 }]}>GIFT CARD</Text>
@@ -212,7 +261,12 @@ export default function Pay() {
                 <Text style={{ flex: 1 }}>
                   ••••{p.giftCard?.last4}: {money(p.amountMinor)} · {money(p.giftCard?.balanceMinor ?? 0)} left
                 </Text>
-                <Button title="Undo" variant="secondary" disabled={!!busy} onPress={() => run('gift', async () => setSale(await checkout.undoGiftCard(sale.id, p.id)))} />
+                <Button
+                  title="Undo"
+                  variant="secondary"
+                  disabled={!!busy}
+                  onPress={() => run('gift', async () => setSale(await checkout.undoGiftCard(sale.id, p.id)))}
+                />
               </View>
             ))}
           <View style={[styles.row, { alignItems: 'flex-end' }]}>
@@ -245,7 +299,12 @@ export default function Pay() {
         <View style={{ flex: 1 }}>
           <Field label="Cash received" value={tendered} onChangeText={setTendered} keyboardType="decimal-pad" placeholder="0.00" />
         </View>
-        <Button title="Take cash" onPress={() => cashMinor && takeCash(cashMinor)} busy={busy === 'cash'} disabled={!!busy || !cashMinor || sale.dueMinor === 0} />
+        <Button
+          title="Take cash"
+          onPress={() => cashMinor && takeCash(cashMinor)}
+          busy={busy === 'cash'}
+          disabled={!!busy || !cashMinor || sale.dueMinor === 0}
+        />
       </View>
       {sale.dueMinor === 0 && sale.pendingMinor > 0 && <Text style={styles.muted}>A card payment is in progress. Finish or cancel it first.</Text>}
 
@@ -372,7 +431,14 @@ function Paid({ sale, change, onNewSale }: { sale: Sale; change: number | null; 
       />
       <View style={[styles.row, { alignItems: 'flex-end' }]}>
         <View style={{ flex: 1 }}>
-          <Field label="Email receipt" value={email} onChangeText={setEmail} keyboardType="email-address" autoComplete="email" placeholder="customer@example.com" />
+          <Field
+            label="Email receipt"
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoComplete="email"
+            placeholder="customer@example.com"
+          />
         </View>
         <Button title="Send" variant="secondary" onPress={send} busy={busy === 'email'} disabled={busy !== null || !email.includes('@')} />
       </View>

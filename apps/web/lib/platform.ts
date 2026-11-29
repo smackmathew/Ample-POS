@@ -219,7 +219,13 @@ export const MERCHANT: Record<string, [string, string]> = {
   own: ['Own Stripe', 'text-sky-700'],
 };
 
-export const METHOD: Record<string, string> = { cash: 'Cash', card: 'Card', gift_card: 'Gift card' };
+export const METHOD: Record<string, string> = {
+  cash: 'Cash',
+  card: 'Card',
+  gift_card: 'Gift card',
+  store_credit: 'Store credit',
+  charge: 'Charged to account',
+};
 
 /** Platform times in UTC, so every admin reads the same time. */
 export function utc(iso: string | Date, withTime = true): string {

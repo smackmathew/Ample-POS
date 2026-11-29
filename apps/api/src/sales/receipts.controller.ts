@@ -10,6 +10,7 @@ import { Mailer } from '../core/mailer';
 import { RateLimiter } from '../core/rate-limit';
 import { ZodPipe } from '../core/zod';
 import { formatCode } from '../gift-cards/gift-cards.service';
+import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { SalesService } from './sales.service';
 
 /** Without an email, the receipt goes to the sale's customer. */
@@ -26,6 +27,7 @@ export class ReceiptsController {
     private readonly mailer: Mailer,
     private readonly limiter: RateLimiter,
     private readonly events: Events,
+    private readonly accounts: CustomerAccounts,
   ) {}
 
   @Get(':id/receipt')
@@ -37,7 +39,8 @@ export class ReceiptsController {
   @Post(':id/receipt/email')
   @HttpCode(200)
   async email(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(emailBody)) body: z.infer<typeof emailBody>) {
-    if (!this.mailer.enabled) throw new ConflictException({ code: 'email_off', message: 'Email isn’t set up for this business yet, so receipts can only be printed.' });
+    if (!this.mailer.enabled)
+      throw new ConflictException({ code: 'email_off', message: 'Email isn’t set up for this business yet, so receipts can only be printed.' });
     const sale = await this.sales.getSale(id);
     const to = body.email ?? sale.customer?.email;
     if (!to) throw new BadRequestException('Enter an email address to send the receipt to');
@@ -47,7 +50,11 @@ export class ReceiptsController {
     this.limiter.hit(`receipt:${id}`, 60 * 60_000);
     const subject = `Your receipt from ${receipt.business.name}${receipt.receiptNumber ? ` (#${receipt.receiptNumber})` : ''}`;
     await this.mailer.send(to, subject, receiptText(receipt), receiptHtml(receipt, { title: subject }));
-    await this.events.audit('sale.receipt_emailed', { type: 'sale', id }, { to: to.replace(/^(.).*(@.*)$/, '$1…$2'), ...(body.email ? {} : { toCustomer: true }) });
+    await this.events.audit(
+      'sale.receipt_emailed',
+      { type: 'sale', id },
+      { to: to.replace(/^(.).*(@.*)$/, '$1…$2'), ...(body.email ? {} : { toCustomer: true }) },
+    );
     return { sent: true };
   }
 
@@ -62,6 +69,11 @@ export class ReceiptsController {
       tx.select({ name: schema.users.displayName, email: schema.users.email }).from(schema.users).where(eq(schema.users.id, sale.createdBy)),
     ]);
     const settings = tenant!.settings ?? {};
+    // Balances go on the receipt when this sale touched the customer's account.
+    const paid = sale.payments.filter((p) => p.status === 'succeeded');
+    const usedCredit = paid.some((p) => p.method === 'store_credit');
+    const usedCharge = paid.some((p) => p.method === 'charge') || sale.lines.some((l) => l.kind === 'account_payment');
+    const balances = sale.customerId && (usedCredit || usedCharge) ? await this.accounts.balance(sale.customerId) : null;
     return {
       saleId: sale.id,
       business: { name: tenant!.name, phone: settings.phone || null, website: settings.website || null, footer: settings.footer || null },
@@ -100,6 +112,7 @@ export class ReceiptsController {
           giftCard: p.giftCard ? { last4: p.giftCard.last4, balanceMinor: p.giftCard.balanceMinor } : null,
         })),
       refunds: sale.refunds.map((r) => ({ createdAt: r.createdAt.toISOString(), amountMinor: r.amountMinor, reason: r.reason })),
+      account: balances ? { storeCreditMinor: usedCredit ? balances.storeCreditMinor : null, chargeMinor: usedCharge ? balances.chargeMinor : null } : null,
     };
   }
 }

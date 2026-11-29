@@ -666,7 +666,19 @@ a business's data in from another system, starting with **QuickBooks POS**.
   levels shows reorder points and filters to *Low stock only*
   (`GET /inventory/levels?low=true`); the customer page shows and adjusts store
   credit and the charge account (`POST /customers/:id/accounts/:account/adjust`).
-  Using these at the register is the next step.
+- **At the register:** with a customer on the sale, it can be paid with their
+  store credit (`method: 'store_credit'`, up to the balance) or charged to their
+  account (`method: 'charge'`, only with an account limit set, and only up to
+  it). Both are payments linked to the customer (`payments.customer_id`) and
+  entries in `customer_account_entries` (`kind: 'sale'`, with the sale and
+  payment). Canceling the payment or voiding the sale puts them back, and a
+  refund sends money back to the account it came from (`kind: 'refund'`). A
+  **payment on account** is a sale line like a gift card
+  (`{ accountPayment: { amountMinor } }`, no tax, up to what's owed), paid with
+  any tender except the same charge account; it comes off the balance when the
+  sale is paid (`kind: 'payment'`) and goes back on if refunded. Receipts show
+  the balances left, register totals add store credit and charges, and a
+  customer with a balance can't be deleted.
 - **Migration Assistant** (`apps/migration-assistant`): a Windows app run on
   the QuickBooks POS computer. It reads items (with level prices, vendor,
   order cost and reorder point), departments, stock, customers (with store

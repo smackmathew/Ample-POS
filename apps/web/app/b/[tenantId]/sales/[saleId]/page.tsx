@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { formatPercent } from '@/lib/pricing';
 import { formatDate, formatDateTime, zoneFinder } from '@/lib/time';
-import { can, type CurrentTenant, type Location, type Sale } from '@/lib/types';
+import { can, PAYMENT_METHOD_LABELS, type CurrentTenant, type Location, type Sale } from '@/lib/types';
 import { emailReceipt, refundSale } from '../../sales-actions';
 import { SaleCustomer } from './sale-customer';
 
@@ -40,7 +40,9 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
               <tr key={l.id} className="border-t border-stone-100 first:border-0">
                 <td className="py-1.5">
                   {l.quantity} × {l.description}
-                  {l.discountMinor - l.rewardMinor > 0 && <span className="ml-2 text-xs text-stone-500">−{money(l.discountMinor - l.rewardMinor)} discount</span>}
+                  {l.discountMinor - l.rewardMinor > 0 && (
+                    <span className="ml-2 text-xs text-stone-500">−{money(l.discountMinor - l.rewardMinor)} discount</span>
+                  )}
                   {l.refundedQuantity > 0 && <span className="ml-2 text-xs text-red-700">{l.refundedQuantity} refunded</span>}
                 </td>
                 <td className="text-right tabular-nums">{money(l.unitPriceMinor * l.quantity - (l.discountMinor - l.rewardMinor))}</td>
@@ -63,7 +65,7 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
                     ? `Cash — tendered ${money(p.tenderedMinor ?? 0)}, change ${money(p.changeMinor ?? 0)}`
                     : p.method === 'gift_card'
                       ? `Gift card ••••${p.giftCard?.last4 ?? ''}`
-                      : 'Card'
+                      : PAYMENT_METHOD_LABELS[p.method]
                 }
                 value={money(p.amountMinor)}
               />
@@ -135,9 +137,7 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="restock" defaultChecked /> Put items back in stock
           </label>
-          <p className="text-xs text-stone-500">
-            Card payments are refunded to the card. Cash is paid from your open register.
-          </p>
+          <p className="text-xs text-stone-500">Card payments are refunded to the card. Cash is paid from your open register.</p>
           <button className="btn">Refund</button>
         </ActionForm>
       )}

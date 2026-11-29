@@ -48,17 +48,72 @@ export class CustomerAccounts {
     }
     const [entry] = await this.db.tx
       .insert(schema.customerAccountEntries)
-      .values({ tenantId: currentTenant().tenantId, customerId: input.customerId, account: input.account, kind: 'adjust', amountMinor: input.amountMinor, note: input.note, createdBy: currentUserId() })
+      .values({
+        tenantId: currentTenant().tenantId,
+        customerId: input.customerId,
+        account: input.account,
+        kind: 'adjust',
+        amountMinor: input.amountMinor,
+        note: input.note,
+        createdBy: currentUserId(),
+      })
       .returning();
     return entry!;
+  }
+
+  /** Locks the customer row so balance checks and the entry that follows can't race. False if the customer is gone. */
+  async lock(customerId: string): Promise<{ id: string; name: string; chargeLimitMinor: number | null } | null> {
+    const [row] = await this.db.tx
+      .select({ id: schema.customers.id, name: schema.customers.name, chargeLimitMinor: schema.customers.chargeLimitMinor })
+      .from(schema.customers)
+      .where(eq(schema.customers.id, customerId))
+      .for('update');
+    return row ?? null;
+  }
+
+  /** An entry made by a sale, payment or refund (callers hold the lock and check the balance). */
+  async record(input: {
+    customerId: string;
+    account: CustomerAccount;
+    kind: 'sale' | 'refund' | 'payment';
+    amountMinor: number;
+    saleId: string;
+    paymentId?: string | null;
+    refundId?: string | null;
+    note?: string | null;
+  }) {
+    if (input.amountMinor === 0) return;
+    await this.db.tx.insert(schema.customerAccountEntries).values({
+      tenantId: currentTenant().tenantId,
+      customerId: input.customerId,
+      account: input.account,
+      kind: input.kind,
+      amountMinor: input.amountMinor,
+      saleId: input.saleId,
+      paymentId: input.paymentId ?? null,
+      refundId: input.refundId ?? null,
+      note: input.note ?? null,
+      createdBy: currentUserId(),
+    });
   }
 
   async history(customerId: string, limit = 100) {
     const e = schema.customerAccountEntries;
     return this.db.tx
-      .select({ id: e.id, account: e.account, kind: e.kind, amountMinor: e.amountMinor, note: e.note, createdAt: e.createdAt, by: schema.users.displayName })
+      .select({
+        id: e.id,
+        account: e.account,
+        kind: e.kind,
+        amountMinor: e.amountMinor,
+        saleId: e.saleId,
+        receiptNumber: schema.sales.receiptNumber,
+        note: e.note,
+        createdAt: e.createdAt,
+        by: schema.users.displayName,
+      })
       .from(e)
       .leftJoin(schema.users, eq(schema.users.id, e.createdBy))
+      .leftJoin(schema.sales, eq(schema.sales.id, e.saleId))
       .where(and(eq(e.customerId, customerId)))
       .orderBy(desc(e.createdAt))
       .limit(limit);

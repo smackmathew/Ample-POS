@@ -4,7 +4,11 @@ import { receiptHtml, receiptText, type Receipt } from './index';
 const receipt: Receipt = {
   saleId: 's1',
   business: { name: 'Corner Cafe', phone: '(312) 555-0100', website: 'cornercafe.example', footer: 'Thanks for visiting!' },
-  location: { name: 'Main St', address: { line1: '100 Main St', city: 'Chicago', state: 'IL', postalCode: '60601', country: 'US' }, timezone: 'America/Chicago' },
+  location: {
+    name: 'Main St',
+    address: { line1: '100 Main St', city: 'Chicago', state: 'IL', postalCode: '60601', country: 'US' },
+    timezone: 'America/Chicago',
+  },
   receiptNumber: 42,
   status: 'completed',
   issuedAt: '2026-11-14T02:05:00Z',
@@ -64,7 +68,15 @@ describe('receipts', () => {
 
   it('shows a loyalty reward as its own row and the customer’s points', () => {
     // $12.00 of items, $5.00 reward, tax on the $7.00 left.
-    const text = receiptText({ ...receipt, discountMinor: 525, rewardMinor: 500, taxMinor: 70, totalMinor: 770, payments: [], loyalty: { earned: 7, balance: 32 } });
+    const text = receiptText({
+      ...receipt,
+      discountMinor: 525,
+      rewardMinor: 500,
+      taxMinor: 70,
+      totalMinor: 770,
+      payments: [],
+      loyalty: { earned: 7, balance: 32 },
+    });
     expect(text).toMatch(/Subtotal\s+\$12\.00/);
     expect(text).toMatch(/Loyalty reward\s+−\$5\.00/);
     expect(text).toMatch(/TOTAL\s+\$7\.70/);
@@ -74,13 +86,34 @@ describe('receipts', () => {
   });
 
   it('puts a gift card’s code under its line', () => {
-    const text = receiptText({ ...receipt, lines: [{ description: 'Gift card', quantity: 1, unitPriceMinor: 2500, discountMinor: 0, totalMinor: 2500, detail: 'Code ABCD-EFGH-JKLM-NPQR' }] });
+    const text = receiptText({
+      ...receipt,
+      lines: [{ description: 'Gift card', quantity: 1, unitPriceMinor: 2500, discountMinor: 0, totalMinor: 2500, detail: 'Code ABCD-EFGH-JKLM-NPQR' }],
+    });
     expect(text).toMatch(/1 × Gift card\s+\$25\.00\n\s+Code ABCD-EFGH-JKLM-NPQR/);
   });
 
   it('shows a gift card payment with what is left on the card', () => {
-    const text = receiptText({ ...receipt, payments: [{ method: 'gift_card', amountMinor: 1320, tenderedMinor: null, changeMinor: null, giftCard: { last4: 'Q7XZ', balanceMinor: 3680 } }] });
+    const text = receiptText({
+      ...receipt,
+      payments: [{ method: 'gift_card', amountMinor: 1320, tenderedMinor: null, changeMinor: null, giftCard: { last4: 'Q7XZ', balanceMinor: 3680 } }],
+    });
     expect(text).toMatch(/Gift card ••••Q7XZ\s+\$13\.20/);
     expect(text).toMatch(/Left on gift card ••••Q7XZ\s+\$36\.80/);
+  });
+
+  it('shows store credit and charge account payments with the balances left', () => {
+    const text = receiptText({
+      ...receipt,
+      payments: [
+        { method: 'store_credit', amountMinor: 500, tenderedMinor: null, changeMinor: null },
+        { method: 'charge', amountMinor: 820, tenderedMinor: null, changeMinor: null },
+      ],
+      account: { storeCreditMinor: 0, chargeMinor: 14870 },
+    });
+    expect(text).toMatch(/Store credit\s+\$5\.00/);
+    expect(text).toMatch(/Charged to account\s+\$8\.20/);
+    expect(text).toMatch(/Store credit left\s+\$0\.00/);
+    expect(text).toMatch(/Account balance owed\s+\$148\.70/);
   });
 });

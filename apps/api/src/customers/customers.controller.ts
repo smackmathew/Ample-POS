@@ -197,8 +197,17 @@ export class CustomersController {
     if (!(CUSTOMER_ACCOUNTS as readonly string[]).includes(account)) throw new NotFoundException('No such account');
     const [customer] = await this.db.tx.select({ id: schema.customers.id }).from(schema.customers).where(eq(schema.customers.id, id));
     if (!customer) throw new NotFoundException('Customer not found');
-    const entry = await this.accounts.adjust({ customerId: id, account: account as (typeof CUSTOMER_ACCOUNTS)[number], amountMinor: body.amountMinor, note: body.note });
-    await this.events.audit('customer.account_adjusted', { type: 'customer', id }, { account, amountMinor: body.amountMinor, note: body.note, entryId: entry.id });
+    const entry = await this.accounts.adjust({
+      customerId: id,
+      account: account as (typeof CUSTOMER_ACCOUNTS)[number],
+      amountMinor: body.amountMinor,
+      note: body.note,
+    });
+    await this.events.audit(
+      'customer.account_adjusted',
+      { type: 'customer', id },
+      { account, amountMinor: body.amountMinor, note: body.note, entryId: entry.id },
+    );
     return this.accounts.balance(id);
   }
 
@@ -226,6 +235,18 @@ export class CustomersController {
   @Delete(':id')
   @HttpCode(200)
   async remove(@Param('id', ParseUUIDPipe) id: string) {
+    // Their account balances would vanish with them: settle those first.
+    const { storeCreditMinor, chargeMinor } = await this.accounts.balance(id);
+    if (storeCreditMinor !== 0 || chargeMinor !== 0) {
+      throw new ConflictException(
+        [
+          storeCreditMinor ? `${(storeCreditMinor / 100).toFixed(2)} of store credit` : null,
+          chargeMinor ? `${(chargeMinor / 100).toFixed(2)} owed on account` : null,
+        ]
+          .filter(Boolean)
+          .join(' and ') + ' is still on this customer. Bring both balances to zero before deleting them.',
+      );
+    }
     const [gone] = await this.db.tx.delete(schema.customers).where(eq(schema.customers.id, id)).returning({ id: schema.customers.id });
     if (!gone) throw new NotFoundException('Customer not found');
     await this.events.record('customer.deleted', { type: 'customer', id });

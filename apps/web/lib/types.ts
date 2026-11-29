@@ -265,6 +265,8 @@ export interface RegisterSummary {
     cashMinor: number;
     cardMinor: number;
     giftCardMinor: number;
+    storeCreditMinor: number;
+    chargeMinor: number;
     cashRefundsMinor: number;
     expectedCashMinor: number | null;
   };
@@ -273,8 +275,8 @@ export interface RegisterSummary {
 
 export interface SaleLine {
   id: string;
-  /** gift_card: selling or reloading a gift card (no product, no tax). */
-  kind: 'item' | 'gift_card';
+  /** gift_card: selling or reloading a gift card. account_payment: paying on the customer's charge account. Neither has a product or tax. */
+  kind: 'item' | 'gift_card' | 'account_payment';
   variantId: string | null;
   giftCardCode: string | null;
   description: string;
@@ -290,9 +292,19 @@ export interface SaleLine {
   refundedMinor: number;
 }
 
+export type PaymentMethod = 'cash' | 'card' | 'gift_card' | 'store_credit' | 'charge';
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Cash',
+  card: 'Card',
+  gift_card: 'Gift card',
+  store_credit: 'Store credit',
+  charge: 'Charged to account',
+};
+
 export interface SalePayment {
   id: string;
-  method: 'cash' | 'card' | 'gift_card';
+  method: PaymentMethod;
   status: 'pending' | 'succeeded' | 'failed' | 'canceled';
   /** Gift card payments: the card's last 4 and what's left on it now. */
   giftCard: { id: string; last4: string; status: 'active' | 'void'; balanceMinor: number } | null;
@@ -325,7 +337,15 @@ export interface Sale {
   dueMinor: number;
   refundedMinor: number;
   customerId: string | null;
-  customer: { id: string; name: string; email: string | null; phone: string | null } | null;
+  customer: {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    /** Null: no charge account. */
+    chargeLimitMinor: number | null;
+    accounts: { storeCreditMinor: number; chargeMinor: number };
+  } | null;
   rewardMinor: number;
   rewardPoints: number;
   /** The customer's points; null without a customer or while Loyalty rewards is off. */
@@ -393,8 +413,11 @@ export interface Customer extends CustomerSummary {
   accountEntries: {
     id: string;
     account: 'store_credit' | 'charge';
-    kind: string;
+    kind: 'adjust' | 'sale' | 'refund' | 'payment';
     amountMinor: number;
+    /** Entries made at the register link to their sale. */
+    saleId: string | null;
+    receiptNumber: number | null;
     note: string | null;
     createdAt: string;
     by: string | null;
