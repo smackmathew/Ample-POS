@@ -61,8 +61,24 @@ function OpenRegister({ loadError }: { loadError: string | null }) {
       <ErrorText>{error || loadError}</ErrorText>
       <Button title="Open register" onPress={open} busy={busy} />
       <View style={{ height: 24 }} />
-      <Button title="Leave this business" variant="secondary" onPress={() => confirmLeave(async () => { await leaveBusiness(); router.replace('/'); })} />
-      <Button title={`Sign out (${session.email ?? ''})`} variant="danger" onPress={async () => { await signOut(); router.replace('/'); }} />
+      <Button
+        title="Leave this business"
+        variant="secondary"
+        onPress={() =>
+          confirmLeave(async () => {
+            await leaveBusiness();
+            router.replace('/');
+          })
+        }
+      />
+      <Button
+        title={`Sign out (${session.email ?? ''})`}
+        variant="danger"
+        onPress={async () => {
+          await signOut();
+          router.replace('/');
+        }}
+      />
     </ScrollView>
   );
 }
@@ -88,6 +104,37 @@ function Sell() {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [charging, setCharging] = useState(false);
   const lastScan = useRef({ code: '', at: 0 });
+  // What the customer owes on account, so a payment can be taken; it belongs to that customer alone.
+  const [owed, setOwed] = useState<number | null>(null);
+  const [accountInput, setAccountInput] = useState('');
+  const accountCustomer = useRef<string | null>(customer?.id ?? null);
+  useEffect(() => {
+    const id = customer?.id ?? null;
+    if (accountCustomer.current !== id && cart.accountPaymentMinor !== null) setCart(cart.withAccountPayment(null));
+    accountCustomer.current = id;
+    setOwed(null);
+    setAccountInput('');
+    if (!id) return;
+    let live = true;
+    checkout.customerAccounts(id).then(
+      (a) => live && setOwed(a.chargeMinor),
+      () => live && setOwed(null),
+    );
+    return () => {
+      live = false;
+    };
+    // Only when the customer changes.
+  }, [customer?.id, checkout]);
+
+  const addAccountPayment = () => {
+    const amount = accountInput.trim() ? parseMoney(accountInput) : owed;
+    if (!amount || owed === null || amount > owed) {
+      Alert.alert('Payment on account', `Enter an amount up to the ${formatMoney(owed ?? 0)} they owe.`);
+      return;
+    }
+    setCart(cart.withAccountPayment(amount));
+    setAccountInput('');
+  };
 
   const add = (v: CatalogVariant) => {
     setCart(cart.add(v));
@@ -210,7 +257,21 @@ function Sell() {
           contentContainerStyle={{ paddingHorizontal: 16, gap: 6 }}
           data={cart.lines}
           keyExtractor={(l) => l.variantId}
-          ListEmptyComponent={<Text style={[styles.muted, { textAlign: 'center', marginTop: 32 }]}>Scan or search to add items.</Text>}
+          ListEmptyComponent={
+            cart.accountPaymentMinor === null ? <Text style={[styles.muted, { textAlign: 'center', marginTop: 32 }]}>Scan or search to add items.</Text> : null
+          }
+          ListFooterComponent={
+            cart.accountPaymentMinor !== null ? (
+              <View style={[styles.card, styles.row, { justifyContent: 'space-between' }]}>
+                <View style={{ flex: 1 }}>
+                  <Text>Payment on account</Text>
+                  <Text style={styles.muted}>Comes off what {customer?.name} owes · no tax</Text>
+                </View>
+                <Text style={{ fontWeight: '600' }}>{formatMoney(cart.accountPaymentMinor)}</Text>
+                <Button title="Remove" variant="secondary" onPress={() => setCart(cart.withAccountPayment(null))} style={{ paddingVertical: 6 }} />
+              </View>
+            ) : null
+          }
           renderItem={({ item }) => (
             <View style={[styles.card, { gap: 6 }]}>
               <View style={[styles.row, { justifyContent: 'space-between' }]}>
@@ -218,9 +279,19 @@ function Sell() {
                 <Text style={{ fontWeight: '600' }}>{formatMoney(item.unitMinor * item.quantity)}</Text>
               </View>
               <View style={styles.row}>
-                <Button title="−" variant="secondary" onPress={() => setCart(cart.setQuantity(item.variantId, item.quantity - 1))} style={{ paddingVertical: 6 }} />
+                <Button
+                  title="−"
+                  variant="secondary"
+                  onPress={() => setCart(cart.setQuantity(item.variantId, item.quantity - 1))}
+                  style={{ paddingVertical: 6 }}
+                />
                 <Text style={{ minWidth: 32, textAlign: 'center', fontSize: 16 }}>{item.quantity}</Text>
-                <Button title="+" variant="secondary" onPress={() => setCart(cart.setQuantity(item.variantId, item.quantity + 1))} style={{ paddingVertical: 6 }} />
+                <Button
+                  title="+"
+                  variant="secondary"
+                  onPress={() => setCart(cart.setQuantity(item.variantId, item.quantity + 1))}
+                  style={{ paddingVertical: 6 }}
+                />
                 <Text style={[styles.muted, { marginLeft: 'auto' }]}>{formatMoney(item.unitMinor)} each</Text>
               </View>
             </View>
@@ -234,13 +305,27 @@ function Sell() {
             <Text style={{ color: colors.brand }}>{customer ? `Customer: ${customer.name} — change` : '+ Add customer'}</Text>
           </Pressable>
         )}
+        {customer && owed !== null && owed > 0 && cart.accountPaymentMinor === null && (
+          <View style={[styles.row, { alignItems: 'center' }]}>
+            <Text style={[styles.muted, { flex: 1 }]}>Owes {formatMoney(owed)} on account</Text>
+            <TextInput
+              value={accountInput}
+              onChangeText={setAccountInput}
+              placeholder={(owed / 100).toFixed(2)}
+              keyboardType="decimal-pad"
+              accessibilityLabel="Payment on account"
+              style={[styles.input, { width: 110, paddingVertical: 6 }]}
+            />
+            <Button title="Take payment" variant="secondary" onPress={addAccountPayment} style={{ paddingVertical: 6 }} />
+          </View>
+        )}
         <View style={[styles.row, { justifyContent: 'space-between' }]}>
           <Text style={styles.muted}>
             {cart.itemCount} item{cart.itemCount === 1 ? '' : 's'} · before tax
           </Text>
-          <Text style={{ fontSize: 20, fontWeight: '600' }}>{formatMoney(cart.subtotalMinor)}</Text>
+          <Text style={{ fontSize: 20, fontWeight: '600' }}>{formatMoney(cart.subtotalMinor + (cart.accountPaymentMinor ?? 0))}</Text>
         </View>
-        <Button title="Charge" onPress={charge} busy={charging} disabled={!cart.lines.length} />
+        <Button title="Charge" onPress={charge} busy={charging} disabled={cart.isEmpty} />
       </View>
     </View>
   );
