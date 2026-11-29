@@ -61,6 +61,43 @@ export class Cart {
   }
 }
 
+/** A customer's price level and discount for the cart's items (from `/customers/:id/pricing`). */
+export interface CustomerPricing {
+  priceLevel: number | null;
+  levelName: string | null;
+  discountBps: number | null;
+  /** Variant id to its price at the customer's level; items not listed stay at the regular price. */
+  prices: Record<string, number>;
+}
+
+export interface PricedCartLine extends CartLine {
+  /** What one costs this customer (their level's price, or the regular price). */
+  priceMinor: number;
+  onLevel: boolean;
+  /** Their discount % on this line, rounded half up as the server does. */
+  customerDiscountMinor: number;
+}
+
+/**
+ * The cart at a customer's prices, before tax, for display: the server prices the
+ * sale itself when it's created, the same way.
+ */
+export function priceCart(cart: Cart, pricing: CustomerPricing | null): { lines: PricedCartLine[]; subtotalMinor: number; customerDiscountMinor: number } {
+  const lines = cart.lines.map((l) => {
+    const level = pricing?.prices[l.variantId];
+    const priceMinor = level ?? l.unitMinor;
+    const gross = priceMinor * l.quantity;
+    const bps = pricing?.discountBps ?? 0;
+    const customerDiscountMinor = bps > 0 ? Math.min(gross, Number((BigInt(gross) * BigInt(bps) * 2n + 10_000n) / 20_000n)) : 0;
+    return { ...l, priceMinor, onLevel: level !== undefined, customerDiscountMinor };
+  });
+  return {
+    lines,
+    subtotalMinor: lines.reduce((t, l) => t + l.priceMinor * l.quantity, 0),
+    customerDiscountMinor: lines.reduce((t, l) => t + l.customerDiscountMinor, 0),
+  };
+}
+
 // Server shapes ------------------------------------------------------------------
 
 export interface RegisterSession {
@@ -244,6 +281,11 @@ export class Checkout {
   }
 
   // Customers ----------------------------------------------------------------------
+
+  /** The customer's price level and discount, with their level's prices for these items. */
+  customerPricing(customerId: string, variantIds: string[]): Promise<CustomerPricing> {
+    return this.api.get(`/customers/${customerId}/pricing?variantIds=${variantIds.join(',')}`);
+  }
 
   /** A customer's store credit and charge account (null limit: no charge account). */
   async customerAccounts(customerId: string): Promise<{ storeCreditMinor: number; chargeMinor: number; chargeLimitMinor: number | null }> {

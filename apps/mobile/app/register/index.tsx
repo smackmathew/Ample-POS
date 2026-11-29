@@ -1,4 +1,4 @@
-import { formatMoney, parseMoney, Receiving, type CatalogVariant } from '@pos/sync';
+import { formatMoney, parseMoney, priceCart, Receiving, type CatalogVariant, type CustomerPricing } from '@pos/sync';
 import { randomUUID } from 'expo-crypto';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, Stack } from 'expo-router';
@@ -125,6 +125,29 @@ function Sell() {
     };
     // Only when the customer changes.
   }, [customer?.id, checkout]);
+
+  // The customer's price level and discount, for what's in the cart; the server prices the sale the same way.
+  const [pricing, setPricing] = useState<CustomerPricing | null>(null);
+  const cartKey = cart.lines
+    .map((l) => l.variantId)
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!customer) return setPricing(null);
+    let live = true;
+    checkout.customerPricing(customer.id, cartKey ? cartKey.split(',') : []).then(
+      (p) => live && setPricing(p),
+      () => live && setPricing(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [customer, cartKey, checkout]);
+  const priced = priceCart(cart, pricing);
+  const pricingNote =
+    pricing && (pricing.levelName || pricing.discountBps)
+      ? [pricing.levelName && `${pricing.levelName} prices`, pricing.discountBps && `${pricing.discountBps / 100}% off`].filter(Boolean).join(' · ')
+      : null;
 
   const addAccountPayment = () => {
     const amount = accountInput.trim() ? parseMoney(accountInput) : owed;
@@ -255,7 +278,7 @@ function Sell() {
         <FlatList
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingHorizontal: 16, gap: 6 }}
-          data={cart.lines}
+          data={priced.lines}
           keyExtractor={(l) => l.variantId}
           ListEmptyComponent={
             cart.accountPaymentMinor === null ? <Text style={[styles.muted, { textAlign: 'center', marginTop: 32 }]}>Scan or search to add items.</Text> : null
@@ -276,7 +299,7 @@ function Sell() {
             <View style={[styles.card, { gap: 6 }]}>
               <View style={[styles.row, { justifyContent: 'space-between' }]}>
                 <Text style={{ flex: 1 }}>{item.label}</Text>
-                <Text style={{ fontWeight: '600' }}>{formatMoney(item.unitMinor * item.quantity)}</Text>
+                <Text style={{ fontWeight: '600' }}>{formatMoney(item.priceMinor * item.quantity - item.customerDiscountMinor)}</Text>
               </View>
               <View style={styles.row}>
                 <Button
@@ -292,7 +315,16 @@ function Sell() {
                   onPress={() => setCart(cart.setQuantity(item.variantId, item.quantity + 1))}
                   style={{ paddingVertical: 6 }}
                 />
-                <Text style={[styles.muted, { marginLeft: 'auto' }]}>{formatMoney(item.unitMinor)} each</Text>
+                <Text style={[styles.muted, { marginLeft: 'auto' }]}>
+                  {formatMoney(item.priceMinor)} each
+                  {item.onLevel && (
+                    <>
+                      {' '}
+                      <Text style={{ color: colors.brand }}>{pricing?.levelName}</Text>{' '}
+                      <Text style={{ textDecorationLine: 'line-through' }}>{formatMoney(item.unitMinor)}</Text>
+                    </>
+                  )}
+                </Text>
               </View>
             </View>
           )}
@@ -305,6 +337,7 @@ function Sell() {
             <Text style={{ color: colors.brand }}>{customer ? `Customer: ${customer.name} — change` : '+ Add customer'}</Text>
           </Pressable>
         )}
+        {pricingNote && <Text style={{ color: colors.brand, fontWeight: '500' }}>{pricingNote}</Text>}
         {customer && owed !== null && owed > 0 && cart.accountPaymentMinor === null && (
           <View style={[styles.row, { alignItems: 'center' }]}>
             <Text style={[styles.muted, { flex: 1 }]}>Owes {formatMoney(owed)} on account</Text>
@@ -321,9 +354,12 @@ function Sell() {
         )}
         <View style={[styles.row, { justifyContent: 'space-between' }]}>
           <Text style={styles.muted}>
-            {cart.itemCount} item{cart.itemCount === 1 ? '' : 's'} · before tax
+            {cart.itemCount} item{cart.itemCount === 1 ? '' : 's'}
+            {priced.customerDiscountMinor > 0 ? ` · ${formatMoney(priced.customerDiscountMinor)} off` : ''} · before tax
           </Text>
-          <Text style={{ fontSize: 20, fontWeight: '600' }}>{formatMoney(cart.subtotalMinor + (cart.accountPaymentMinor ?? 0))}</Text>
+          <Text style={{ fontSize: 20, fontWeight: '600' }}>
+            {formatMoney(priced.subtotalMinor - priced.customerDiscountMinor + (cart.accountPaymentMinor ?? 0))}
+          </Text>
         </View>
         <Button title="Charge" onPress={charge} busy={charging} disabled={cart.isEmpty} />
       </View>
