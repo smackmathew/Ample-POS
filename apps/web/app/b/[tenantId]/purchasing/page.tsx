@@ -30,7 +30,14 @@ export default async function PurchasingPage({ params, searchParams }: { params:
 
   return (
     <div className="max-w-5xl space-y-6">
-      <h1 className="text-2xl font-semibold">Purchase orders</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">Purchase orders</h1>
+        {canManage && (
+          <Link href={`/b/${tenantId}/purchasing/reorder`} className="btn-secondary">
+            Reorder suggestions
+          </Link>
+        )}
+      </div>
 
       {canManage &&
         (suppliers.length && locations.length ? (
@@ -59,9 +66,15 @@ export default async function PurchasingPage({ params, searchParams }: { params:
           </ActionForm>
         ) : (
           <p className="card text-stone-600">
-            {suppliers.length ? 'Add a location first.' : (
+            {suppliers.length ? (
+              'Add a location first.'
+            ) : (
               <>
-                Add a <Link href={`/b/${tenantId}/purchasing/suppliers`} className="underline">supplier</Link> to start an order.
+                Add a{' '}
+                <Link href={`/b/${tenantId}/purchasing/suppliers`} className="underline">
+                  supplier
+                </Link>{' '}
+                to start an order.
               </>
             )}
           </p>

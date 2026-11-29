@@ -535,3 +535,24 @@ export interface VariantDetails {
   suppliers: { supplierId: string; name: string; supplierSku: string | null; costMinor: number | null; isPrimary: boolean }[];
   reorderPoints: { locationId: string; locationName: string; reorderPoint: number | null; reorderQuantity: number | null; onHand: number }[];
 }
+
+export interface ReorderItem {
+  variantId: string;
+  description: string;
+  sku: string | null;
+  supplierId: string | null;
+  supplierSku: string | null;
+  /** The supplier's cost, or the item's own cost when the supplier has none. */
+  unitCostMinor: number;
+  onHand: number;
+  /** Still to arrive on open orders, drafts included. */
+  onOrder: number;
+  reorderPoint: number;
+  reorderQuantity: number | null;
+  suggestedQuantity: number;
+}
+
+export interface ReorderGroup {
+  supplier: { id: string; name: string } | null;
+  items: ReorderItem[];
+}

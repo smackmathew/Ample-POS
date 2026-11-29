@@ -688,6 +688,13 @@ a business's data in from another system, starting with **QuickBooks POS**.
   keeping the cashier's discounts; once money is taken, prices stay. The web
   register previews it (`GET /customers/:id/pricing?variantIds=`), and receipts
   say "Wholesale prices · 10% customer discount".
+- **Reorder suggestions** (Purchasing → *Reorder suggestions*,
+  `GET /purchase-orders/reorder?locationId=`): items at or below their reorder
+  point at a location once open orders (drafts included) are counted, grouped
+  by main supplier with their part number and cost. Each item suggests its
+  reorder quantity, or enough to get back above the point. Tick items, adjust
+  quantities, and each group becomes a draft purchase order. Stock levels'
+  *Low stock only* view links there.
 - **Migration Assistant** (`apps/migration-assistant`): a Windows app run on
   the QuickBooks POS computer. It reads items (with level prices, vendor,
   order cost and reorder point), departments, stock, customers (with store

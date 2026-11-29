@@ -82,6 +82,11 @@ export default async function InventoryPage({
           <input type="checkbox" name="low" value="1" defaultChecked={!!sp.low} /> Low stock only
         </label>
         <button className="btn-secondary">Show</button>
+        {sp.low && current.enabledModules.includes('purchasing') && can(current.membership.permissions, 'purchasing.manage') && (
+          <Link href={`/b/${tenantId}/purchasing/reorder?location=${location.id}`} className="self-center text-sm text-brand hover:underline">
+            Reorder these →
+          </Link>
+        )}
       </form>
 
       <div className="card overflow-x-auto">
