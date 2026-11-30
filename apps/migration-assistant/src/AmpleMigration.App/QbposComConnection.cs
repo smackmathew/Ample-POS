@@ -12,6 +12,8 @@ public sealed class QbposComConnection : IQbposConnection, IDisposable
 {
     public const string ProgId = "QBPOSXMLRPLib.RequestProcessor";
     public const string AppName = "Ample POS Migration Assistant";
+    /// <summary>QuickBooks POS refuses an empty application ID (0x8004560C), so the Assistant always sends this one.</summary>
+    public const string AppId = "AmplePOSMigrationAssistant";
 
     private readonly object processor;
     private readonly string ticket;
@@ -28,7 +30,7 @@ public sealed class QbposComConnection : IQbposConnection, IDisposable
         processor = Activator.CreateInstance(type) ?? throw new QbposException("Couldn’t start the QuickBooks POS SDK.");
         try
         {
-            Call("OpenConnection", "", AppName);
+            Call("OpenConnection", AppId, AppName);
             ticket = (string)Call("BeginSession", connectionString)!;
         }
         catch (QbposException)
