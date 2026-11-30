@@ -25,7 +25,8 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
-Connection: `OpenConnection("", "Ample POS Migration Assistant")`, then
+Connection: `OpenConnection("AmplePOSMigrationAssistant", "Ample POS Migration Assistant")`
+(QuickBooks POS 19 refuses an empty application ID with 0x8004560C), then
 `BeginSession("Computer Name=…;Company Data=…;Version=…")`, qbposXML 3.0
 requests through `ProcessRequest`.
 
