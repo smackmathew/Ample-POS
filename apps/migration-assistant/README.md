@@ -28,9 +28,13 @@ QuickBooks POS; nothing there is changed.
 Reading in pieces: QuickBooks POS runs out of memory (0x8000FFFF) building one
 huge answer, so items, customers and vendors are read a year at a time by
 creation date (`TimeCreatedRangeFilter`), asking only for the fields the
-Assistant uses (`IncludeRetElement`), and sales a month at a time. A piece it
-still can't answer is split in half (up to 16 splits). If a filter or the field
-list is refused, that list is read the old way.
+Assistant uses (`IncludeRetElement`), and sales a week at a time, also with
+just the fields it uses (whole receipts if QuickBooks POS leaves the lines
+out). QuickBooks POS holds on to memory within a session, so when it runs out
+the Assistant ends the session, starts a new one and splits the piece in half
+(down to a day); it also starts a new session every 25 sales requests. It gives
+up after 6 failures in a row, naming the day it couldn't read. If a filter or
+the field list is refused, that list is read the old way.
 
 Connection: `OpenConnection("AmplePOSMigrationAssistant", "Ample POS Migration Assistant")`
 (QuickBooks POS 19 refuses an empty application ID with 0x8004560C), then

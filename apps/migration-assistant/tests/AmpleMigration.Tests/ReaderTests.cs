@@ -35,7 +35,7 @@ public class ReaderTests
         });
         qb.Answers["SalesReceiptQuery"] = rq =>
         {
-            var from = rq.Element("TxnDateRangeFilter")?.Element("FromTxnDate")?.Value;
+            var range = rq.Element("TxnDateRangeFilter");
             var receipts = new[]
             {
                 Receipt("T1", "2001", "2024-03-14", "C1", "Sales", null, "20.88", Line("1001", "Rain Jacket", "2", "129.00", "258.00"), Line(null, "Gift wrap", "1", "3.00", "3.00")),
@@ -43,8 +43,10 @@ public class ReaderTests
                 Receipt("T3", "2003", "2024-04-02", null, "Sales", "Voided", "0", Line("1004", "Mug", "1", "12.00", "12.00")),
                 Receipt("T4", "2004", "2024-04-20", "C2", "Sales", null, "0", Line("1004", "Mug", "3", "12.00", null)),
             };
-            var month = from is null ? receipts : receipts.Where(r => r.Element("TxnDate")!.Value[..7] == from[..7]);
-            return FakeQbpos.Ok("SalesReceiptQuery", month);
+            if (range is null) return FakeQbpos.Ok("SalesReceiptQuery", receipts);
+            var from = DateOnly.Parse(range.Element("FromTxnDate")!.Value);
+            var to = DateOnly.Parse(range.Element("ToTxnDate")!.Value);
+            return FakeQbpos.Ok("SalesReceiptQuery", receipts.Where(r => DateOnly.Parse(r.Element("TxnDate")!.Value) is var d && d >= from && d <= to));
         };
         return qb;
     }
@@ -82,7 +84,7 @@ public class ReaderTests
     }
 
     [Fact]
-    public void Reads_everything_and_sales_a_month_at_a_time()
+    public void Reads_everything_and_sales_a_week_at_a_time()
     {
         var qb = Store();
         var data = new QbposReader(qb).Read(All);
@@ -101,9 +103,11 @@ public class ReaderTests
         Assert.Equal("Harbor Rowing Club", data.Customers[1].DisplayName);
         Assert.Single(data.Vendors);
         Assert.Equal(4, data.SalesReceipts.Count);
-        Assert.Equal(2, qb.Requests.Count(r => r.Contains("SalesReceiptQueryRq")));
-        Assert.Contains("<FromTxnDate>2024-04-01</FromTxnDate>", qb.Requests.Last());
+        // 1 March to 30 April: 61 days, nine weeks.
+        Assert.Equal(9, qb.Requests.Count(r => r.Contains("SalesReceiptQueryRq")));
+        Assert.Contains("<FromTxnDate>2024-04-26</FromTxnDate>", qb.Requests.Last());
         Assert.Contains("<ToTxnDate>2024-04-30</ToTxnDate>", qb.Requests.Last());
+        Assert.Contains("<IncludeRetElement>SalesReceiptItemRet</IncludeRetElement>", qb.Requests.Last());
         var ret = data.SalesReceipts.Single(r => r.TxnId == "T2");
         Assert.True(ret.IsReturn);
         Assert.True(data.SalesReceipts.Single(r => r.TxnId == "T3").IsVoided);
@@ -185,7 +189,8 @@ public class ReaderTests
         qb.Answers["CustomerQuery"] = _ => throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
         var e = Assert.Throws<QbposException>(() => new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(CustomersOnly));
         Assert.Contains("Out of memory", e.Message);
-        Assert.True(qb.Requests.Count <= 2 * QbposReader.MaxSplits + 2);
+        // Gives up after a few failures in a row, rather than splitting on and on.
+        Assert.True(qb.Requests.Count <= QbposReader.MaxFailuresInARow + 1, $"{qb.Requests.Count} requests");
     }
 
     [Fact]
@@ -223,12 +228,12 @@ public class ReaderTests
     {
         var qb = Store();
         var inner = qb.Answers["SalesReceiptQuery"];
-        // A whole month is too much; a half month is fine.
+        // A week is too much; a few days are fine.
         qb.Answers["SalesReceiptQuery"] = rq =>
         {
             var range = rq.Element("TxnDateRangeFilter")!;
             var days = DateOnly.Parse(range.Element("ToTxnDate")!.Value).DayNumber - DateOnly.Parse(range.Element("FromTxnDate")!.Value).DayNumber;
-            if (days > 20) throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+            if (days > 3) throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
             var from = DateOnly.Parse(range.Element("FromTxnDate")!.Value);
             var to = DateOnly.Parse(range.Element("ToTxnDate")!.Value);
             var all = XDocument.Parse(inner(new XElement("SalesReceiptQueryRq"))).Descendants("SalesReceiptRet")
@@ -237,6 +242,77 @@ public class ReaderTests
         };
         var data = new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false });
         Assert.Equal(new[] { "T1", "T2", "T3", "T4" }, data.SalesReceipts.Select(r => r.TxnId).OrderBy(x => x));
+    }
+
+    /// <summary>A store that "runs out of memory" once a session has answered too many sales requests, until it reconnects.</summary>
+    private sealed class LeakyQbpos(FakeQbpos inner, int requestsPerSession) : IQbposConnection, IQbposReconnect
+    {
+        private int sinceConnect;
+        public int Reconnects { get; private set; }
+
+        public string ProcessRequest(string requestXml)
+        {
+            if (requestXml.Contains("SalesReceiptQueryRq") && ++sinceConnect > requestsPerSession) throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+            return inner.ProcessRequest(requestXml);
+        }
+
+        public void Reconnect()
+        {
+            Reconnects++;
+            sinceConnect = 0;
+        }
+    }
+
+    [Fact]
+    public void Starts_a_new_session_when_QuickBooks_POS_runs_out_of_memory()
+    {
+        var qb = Store();
+        // Memory runs out after 3 sales requests in a session.
+        var leaky = new LeakyQbpos(qb, 3);
+        var diagnostics = new Diagnostics();
+        var data = new QbposReader(leaky, diagnostics, () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false });
+        Assert.Equal(new[] { "T1", "T2", "T3", "T4" }, data.SalesReceipts.Select(r => r.TxnId).OrderBy(x => x));
+        Assert.True(leaky.Reconnects >= 3);
+        Assert.Contains("Started a new QuickBooks POS session", diagnostics.Report("x"));
+    }
+
+    [Fact]
+    public void Starts_a_new_session_every_so_often_while_reading_sales()
+    {
+        var qb = Store();
+        var leaky = new LeakyQbpos(qb, 1000);
+        // About a year of sales: 53 weeks, so at least two fresh sessions beyond the first.
+        new QbposReader(leaky, clock: () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false, SalesFrom = new DateOnly(2024, 1, 1), SalesTo = new DateOnly(2024, 12, 31) });
+        Assert.True(leaky.Reconnects >= 3, $"{leaky.Reconnects} reconnects");
+    }
+
+    [Fact]
+    public void Reads_whole_receipts_when_selected_fields_leave_the_lines_out()
+    {
+        var qb = Store();
+        var inner = qb.Answers["SalesReceiptQuery"];
+        qb.Answers["SalesReceiptQuery"] = rq =>
+        {
+            var answer = XDocument.Parse(inner(rq));
+            if (rq.Element("IncludeRetElement") is not null) answer.Descendants("SalesReceiptItemRet").Remove();
+            return answer.ToString();
+        };
+        var diagnostics = new Diagnostics();
+        var data = new QbposReader(qb, diagnostics, () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false });
+        Assert.Equal(4, data.SalesReceipts.Count);
+        Assert.All(data.SalesReceipts, r => Assert.NotEmpty(r.Lines));
+        Assert.Contains("left the receipt lines out", diagnostics.Report("x"));
+    }
+
+    [Fact]
+    public void Says_which_day_it_could_not_read()
+    {
+        var qb = Store();
+        qb.Answers["SalesReceiptQuery"] = _ => throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+        var e = Assert.Throws<QbposException>(() =>
+            new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false, SalesFrom = new DateOnly(2024, 3, 14), SalesTo = new DateOnly(2024, 3, 14) }));
+        Assert.Contains("14 March 2024", e.Message);
+        Assert.Contains("Restart QuickBooks POS", e.Message);
     }
 
     [Fact]

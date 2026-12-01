@@ -11,8 +11,9 @@ public sealed record ReadOptions(bool Items, bool Customers, bool Vendors, bool 
 /// <list type="bullet">
 /// <item>Items, customers and vendors are read a year at a time by when they were
 /// created, asking only for the fields the Assistant uses.</item>
-/// <item>Sales are read a month at a time.</item>
-/// <item>A piece QuickBooks POS still can't answer is split in half until it can.</item>
+/// <item>Sales are read a week at a time, asking only for the fields the Assistant uses.</item>
+/// <item>When QuickBooks POS runs out of memory, the Assistant starts a new session (which
+/// frees it) and splits the piece in half; it also starts a new session every so often.</item>
 /// <item>If this QuickBooks POS refuses a filter, the list is read whole, as before.</item>
 /// </list>
 /// </summary>
@@ -21,8 +22,20 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
     /// <summary>Lists are read from this date; earlier records are in the first piece.</summary>
     public static readonly DateTime ListsFrom = new(1990, 1, 1);
 
-    /// <summary>How many failed pieces to split before giving up (a lost connection fails every piece).</summary>
-    public const int MaxSplits = 16;
+    /// <summary>How many times one piece (a year of a list, a week of sales) may be split before giving up.</summary>
+    public const int MaxSplitsPerPiece = 8;
+
+    /// <summary>How many splits a whole read may make (a lost connection fails every piece).</summary>
+    public const int MaxSplits = 200;
+
+    /// <summary>Failures in a row before giving up: QuickBooks POS isn't recovering (or the connection is gone).</summary>
+    public const int MaxFailuresInARow = 6;
+
+    /// <summary>Requests between fresh sessions while reading sales: QuickBooks POS holds on to memory within a session.</summary>
+    public const int RequestsPerSession = 25;
+
+    /// <summary>Sales are read this many days at a time.</summary>
+    public const int SalesDaysPerPiece = 7;
 
     // Only what QbposXml.Parse* reads. QuickBooks POS sends far more per record otherwise.
     public static readonly string[] ItemFields =
@@ -36,9 +49,15 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
         "PriceLevelNumber", "CustomerDiscPercent",
     };
     public static readonly string[] VendorFields = { "ListID", "CompanyName", "FirstName", "LastName", "EMail", "Phone" };
+    public static readonly string[] SalesFields =
+    {
+        "TxnID", "SalesReceiptNumber", "TxnDate", "CustomerListID", "SalesReceiptType", "TxnState", "TaxAmount", "SalesReceiptItemRet",
+    };
 
     private readonly HashSet<string> fieldsRefused = new();
     private int splits;
+    private int sessionRequests;
+    private int failuresInARow;
 
     public QbposData Read(ReadOptions options, IProgress<string>? progress = null, CancellationToken cancel = default)
     {
@@ -95,7 +114,7 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
             var to = from.AddYears(1) < end ? from.AddYears(1) : end;
             try
             {
-                ReadRange(query, ret, fields, version, from, to, Keep, cancel);
+                ReadRange(query, ret, fields, version, from, to, Keep, cancel, 0);
             }
             catch (QbposException e) when (first && e.StatusCode is not null)
             {
@@ -112,20 +131,38 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
     }
 
     /// <summary>Records created in [from, to); halves the range when QuickBooks POS can't answer it.</summary>
-    private void ReadRange(string query, string ret, string[] fields, string version, DateTime from, DateTime to, Action<IEnumerable<XElement>> keep, CancellationToken cancel)
+    private void ReadRange(string query, string ret, string[] fields, string version, DateTime from, DateTime to, Action<IEnumerable<XElement>> keep, CancellationToken cancel, int depth)
     {
         cancel.ThrowIfCancellationRequested();
         try
         {
             keep(QueryWithFields(query, ret, fields, version, CreatedFilter(from, to)));
         }
-        catch (QbposException e) when (e.StatusCode is null && to - from > TimeSpan.FromHours(1) && splits < MaxSplits)
+        catch (QbposException e) when (e.StatusCode is null && to - from > TimeSpan.FromHours(1) && depth < MaxSplitsPerPiece && splits < MaxSplits && failuresInARow < MaxFailuresInARow)
         {
             splits++;
             var mid = from + TimeSpan.FromTicks((to - from).Ticks / 2);
-            diagnostics?.Note($"{query} for {from:yyyy-MM-dd HH:mm} to {to:yyyy-MM-dd HH:mm} failed ({e.Message}); reading it in two halves.");
-            ReadRange(query, ret, fields, version, from, mid, keep, cancel);
-            ReadRange(query, ret, fields, version, mid, to, keep, cancel);
+            diagnostics?.Note($"{query} for {from:yyyy-MM-dd HH:mm} to {to:yyyy-MM-dd HH:mm} failed ({e.Message}); starting a new session and reading it in two halves.");
+            FreshSession();
+            ReadRange(query, ret, fields, version, from, mid, keep, cancel, depth + 1);
+            ReadRange(query, ret, fields, version, mid, to, keep, cancel, depth + 1);
+        }
+    }
+
+    /// <summary>Ends the session and starts a new one, if the connection can; QuickBooks POS frees the memory it held.</summary>
+    private void FreshSession()
+    {
+        sessionRequests = 0;
+        if (connection is not IQbposReconnect reconnect) return;
+        try
+        {
+            reconnect.Reconnect();
+            diagnostics?.Note("Started a new QuickBooks POS session.");
+        }
+        catch (QbposException e)
+        {
+            diagnostics?.Note($"Couldn’t start a new QuickBooks POS session ({e.Message}).");
+            throw;
         }
     }
 
@@ -169,18 +206,25 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
                 if (seen.Add(r.TxnId)) data.SalesReceipts.Add(r);
             }
         }
-        var month = new DateOnly(options.SalesFrom.Year, options.SalesFrom.Month, 1);
+        // A fresh session first: reading the lists has used QuickBooks POS's memory.
+        FreshSession();
         var first = true;
-        while (month <= options.SalesTo)
+        var reported = "";
+        for (var from = options.SalesFrom; from <= options.SalesTo; from = from.AddDays(SalesDaysPerPiece))
         {
             cancel.ThrowIfCancellationRequested();
-            var from = month < options.SalesFrom ? options.SalesFrom : month;
-            var to = month.AddMonths(1).AddDays(-1);
+            var to = from.AddDays(SalesDaysPerPiece - 1);
             if (to > options.SalesTo) to = options.SalesTo;
-            progress?.Report($"Reading sales for {month:MMMM yyyy}…");
+            var month = $"{from:MMMM yyyy}";
+            if (month != reported)
+            {
+                progress?.Report($"Reading sales for {month}… {data.SalesReceipts.Count:N0} receipts so far");
+                reported = month;
+            }
+            if (sessionRequests >= RequestsPerSession) FreshSession();
             try
             {
-                ReadSalesRange(from, to, options.Version, Keep, cancel);
+                ReadSalesRange(from, to, options.Version, Keep, cancel, 0);
             }
             catch (QbposException e) when (first && e.StatusCode is not null)
             {
@@ -195,27 +239,59 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
                 return;
             }
             first = false;
-            month = month.AddMonths(1);
         }
         progress?.Report($"Read {data.SalesReceipts.Count:N0} receipts.");
     }
 
-    /// <summary>Receipts dated from..to; a busy stretch QuickBooks POS can't answer is split in half, down to a day.</summary>
-    private void ReadSalesRange(DateOnly from, DateOnly to, string version, Action<IEnumerable<XElement>> keep, CancellationToken cancel)
+    /// <summary>Receipts dated from..to. When QuickBooks POS runs out of memory: a new session, then the two halves, down to a day.</summary>
+    private void ReadSalesRange(DateOnly from, DateOnly to, string version, Action<IEnumerable<XElement>> keep, CancellationToken cancel, int depth)
     {
         cancel.ThrowIfCancellationRequested();
         try
         {
-            keep(Query("SalesReceiptQuery", "SalesReceiptRet", version, DateFilter(from, to)));
+            keep(QuerySales(from, to, version));
         }
-        catch (QbposException e) when (e.StatusCode is null && to > from && splits < MaxSplits)
+        catch (QbposException e) when (e.StatusCode is null && depth < MaxSplitsPerPiece && splits < MaxSplits && failuresInARow < MaxFailuresInARow)
         {
             splits++;
+            FreshSession();
+            if (to == from)
+            {
+                // One day: try it once more in the new session, then give up with a clear message.
+                diagnostics?.Note($"SalesReceiptQuery for {from:yyyy-MM-dd} failed ({e.Message}); trying it again in a new session.");
+                try
+                {
+                    keep(QuerySales(from, to, version));
+                    return;
+                }
+                catch (QbposException again) when (again.StatusCode is null)
+                {
+                    throw new QbposException(
+                        $"QuickBooks POS ran out of memory reading the sales of {from:d MMMM yyyy}, even on their own. Restart QuickBooks POS (and the computer it runs on, if you can), then run the Assistant again. ({again.Message})");
+                }
+            }
             var mid = from.AddDays((to.DayNumber - from.DayNumber) / 2);
-            diagnostics?.Note($"SalesReceiptQuery for {from:yyyy-MM-dd} to {to:yyyy-MM-dd} failed ({e.Message}); reading it in two halves.");
-            ReadSalesRange(from, mid, version, keep, cancel);
-            ReadSalesRange(mid.AddDays(1), to, version, keep, cancel);
+            diagnostics?.Note($"SalesReceiptQuery for {from:yyyy-MM-dd} to {to:yyyy-MM-dd} failed ({e.Message}); started a new session and reading it in two halves.");
+            ReadSalesRange(from, mid, version, keep, cancel, depth + 1);
+            ReadSalesRange(mid.AddDays(1), to, version, keep, cancel, depth + 1);
         }
+    }
+
+    /// <summary>
+    /// Receipts dated from..to, with just the fields the Assistant uses. If QuickBooks POS leaves the
+    /// lines out when asked that way, it asks for whole receipts from then on.
+    /// </summary>
+    private IReadOnlyList<XElement> QuerySales(DateOnly from, DateOnly to, string version)
+    {
+        const string query = "SalesReceiptQuery";
+        var records = QueryWithFields(query, "SalesReceiptRet", SalesFields, version, DateFilter(from, to));
+        if (!fieldsRefused.Contains(query) && records.Count > 0 && !records.Any(r => r.Elements("SalesReceiptItemRet").Any()))
+        {
+            fieldsRefused.Add(query);
+            diagnostics?.Note("SalesReceiptQuery left the receipt lines out when asked for selected fields; reading whole receipts.");
+            records = Query(query, "SalesReceiptRet", version, DateFilter(from, to));
+        }
+        return records;
     }
 
     /// <summary>The date filter for SalesReceiptQueryRq.</summary>
@@ -229,19 +305,23 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
 
     private IReadOnlyList<XElement> Query(string query, string ret, string version, IEnumerable<XElement>? filter = null)
     {
+        sessionRequests++;
         var request = QbposXml.Request(query, version, filter);
         string response;
         try
         {
             response = connection.ProcessRequest(request);
+            failuresInARow = 0;
         }
         catch (Exception e) when (e is not QbposException)
         {
+            failuresInARow++;
             diagnostics?.Record(query, request, null, e.Message);
             throw new QbposException($"QuickBooks POS couldn’t answer {query}: {e.Message}");
         }
         catch (QbposException e)
         {
+            failuresInARow++;
             diagnostics?.Record(query, request, null, e.Message);
             throw;
         }

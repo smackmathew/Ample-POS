@@ -17,6 +17,12 @@ public interface IQbposConnection
 /// error status (it refused the request); null when the request itself failed (for example
 /// QuickBooks POS ran out of memory building a large answer).
 /// </summary>
+/// <summary>A connection that can end its session and start a fresh one (QuickBooks POS frees memory when a session ends).</summary>
+public interface IQbposReconnect
+{
+    void Reconnect();
+}
+
 public sealed class QbposException(string message, string? statusCode = null) : Exception(message)
 {
     public string? StatusCode { get; } = statusCode;
