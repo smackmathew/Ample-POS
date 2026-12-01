@@ -124,6 +124,121 @@ public class ReaderTests
         Assert.Contains("date filter was refused", diagnostics.Report("x"));
     }
 
+    /// <summary>Customers created over several years, answered by creation date; more than `limit` at once "runs out of memory".</summary>
+    private static Func<XElement, string> CustomersByDate(int count, int limit, List<string>? seenFilters = null) => rq =>
+    {
+        var all = Enumerable.Range(0, count).Select(n => new XElement("CustomerRet",
+            new XElement("ListID", $"C{n}"),
+            new XElement("TimeCreated", new DateTime(2023, 1, 1).AddDays(n * 3).ToString("yyyy-MM-ddTHH:mm:ss")),
+            new XElement("FirstName", $"Cust{n}")));
+        var range = rq.Element("TimeCreatedRangeFilter");
+        IEnumerable<XElement> hits = all;
+        if (range is not null)
+        {
+            var from = DateTime.Parse(range.Element("FromTimeCreated")!.Value);
+            var to = DateTime.Parse(range.Element("ToTimeCreated")!.Value);
+            seenFilters?.Add($"{from:yyyy-MM-dd}..{to:yyyy-MM-dd}");
+            hits = all.Where(c => DateTime.Parse(c.Element("TimeCreated")!.Value) is var t && t >= from && t <= to);
+        }
+        var list = hits.ToList();
+        if (list.Count > limit) throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+        return FakeQbpos.Ok("CustomerQuery", list);
+    };
+
+    private static readonly ReadOptions CustomersOnly = new(false, true, false, false, new DateOnly(2024, 1, 1), new DateOnly(2024, 1, 31));
+
+    [Fact]
+    public void Reads_lists_a_year_at_a_time_asking_only_for_the_fields_it_uses()
+    {
+        var qb = Store();
+        qb.Answers["CustomerQuery"] = CustomersByDate(400, 1000);
+        var data = new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(CustomersOnly);
+        Assert.Equal(400, data.Customers.Count);
+        var requests = qb.Requests.Where(r => r.Contains("CustomerQueryRq")).ToList();
+        // 1990 through 2026, a year each (the last one runs to two days after "today").
+        Assert.Equal(2026 - 1990 + 1, requests.Count);
+        Assert.Contains("<FromTimeCreated>2023-01-01T00:00:00</FromTimeCreated>", requests[33]);
+        Assert.Contains("<ToTimeCreated>2023-12-31T23:59:59</ToTimeCreated>", requests[33]);
+        Assert.Contains("<IncludeRetElement>CustomerDiscPercent</IncludeRetElement>", requests[0]);
+        // The filter comes before the field list, as the schema requires.
+        Assert.True(requests[0].IndexOf("TimeCreatedRangeFilter", StringComparison.Ordinal) < requests[0].IndexOf("IncludeRetElement", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Splits_a_year_that_QuickBooks_POS_runs_out_of_memory_on()
+    {
+        var qb = Store();
+        var filters = new List<string>();
+        // 500 customers, 3 days apart, from 2023 into 2027; at most 50 per answer.
+        qb.Answers["CustomerQuery"] = CustomersByDate(500, 50, filters);
+        var diagnostics = new Diagnostics();
+        var data = new QbposReader(qb, diagnostics, () => new DateTime(2027, 6, 1)).Read(CustomersOnly);
+        Assert.Equal(500, data.Customers.Count);
+        Assert.Equal(500, data.Customers.Select(c => c.ListId).Distinct().Count());
+        Assert.Contains("reading it in two halves", diagnostics.Report("x"));
+    }
+
+    [Fact]
+    public void Gives_up_after_a_limited_number_of_splits()
+    {
+        var qb = Store();
+        qb.Answers["CustomerQuery"] = _ => throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+        var e = Assert.Throws<QbposException>(() => new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(CustomersOnly));
+        Assert.Contains("Out of memory", e.Message);
+        Assert.True(qb.Requests.Count <= 2 * QbposReader.MaxSplits + 2);
+    }
+
+    [Fact]
+    public void Reads_the_whole_list_when_the_creation_date_filter_is_refused()
+    {
+        var qb = Store();
+        var inner = CustomersByDate(40, 1000);
+        qb.Answers["CustomerQuery"] = rq => rq.Element("TimeCreatedRangeFilter") is null
+            ? inner(rq)
+            : FakeQbpos.Response("CustomerQuery", "3120", "Error", "Element TimeCreatedRangeFilter not expected", Array.Empty<XElement>());
+        var diagnostics = new Diagnostics();
+        var data = new QbposReader(qb, diagnostics, () => new DateTime(2026, 12, 1)).Read(CustomersOnly);
+        Assert.Equal(40, data.Customers.Count);
+        Assert.Contains("creation-date filter was refused", diagnostics.Report("x"));
+    }
+
+    [Fact]
+    public void Asks_for_whole_records_when_the_field_list_is_refused()
+    {
+        var qb = Store();
+        var inner = CustomersByDate(40, 1000);
+        qb.Answers["CustomerQuery"] = rq => rq.Element("IncludeRetElement") is not null
+            ? FakeQbpos.Response("CustomerQuery", "3120", "Error", "Element IncludeRetElement not expected", Array.Empty<XElement>())
+            : inner(rq);
+        var diagnostics = new Diagnostics();
+        var data = new QbposReader(qb, diagnostics, () => new DateTime(2026, 12, 1)).Read(CustomersOnly);
+        Assert.Equal(40, data.Customers.Count);
+        // Refused once, then never asked with a field list again.
+        Assert.Single(qb.Requests, r => r.Contains("CustomerQueryRq") && r.Contains("IncludeRetElement"));
+        Assert.Contains("refused IncludeRetElement", diagnostics.Report("x"));
+    }
+
+    [Fact]
+    public void Splits_a_busy_sales_month()
+    {
+        var qb = Store();
+        var inner = qb.Answers["SalesReceiptQuery"];
+        // A whole month is too much; a half month is fine.
+        qb.Answers["SalesReceiptQuery"] = rq =>
+        {
+            var range = rq.Element("TxnDateRangeFilter")!;
+            var days = DateOnly.Parse(range.Element("ToTxnDate")!.Value).DayNumber - DateOnly.Parse(range.Element("FromTxnDate")!.Value).DayNumber;
+            if (days > 20) throw new QbposException("QuickBooks POS: Out of memory (0x8000FFFF).");
+            var from = DateOnly.Parse(range.Element("FromTxnDate")!.Value);
+            var to = DateOnly.Parse(range.Element("ToTxnDate")!.Value);
+            var all = XDocument.Parse(inner(new XElement("SalesReceiptQueryRq"))).Descendants("SalesReceiptRet")
+                .Where(r => DateOnly.Parse(r.Element("TxnDate")!.Value) is var d && d >= from && d <= to);
+            return FakeQbpos.Ok("SalesReceiptQuery", all);
+        };
+        var data = new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false });
+        Assert.Equal(new[] { "T1", "T2", "T3", "T4" }, data.SalesReceipts.Select(r => r.TxnId).OrderBy(x => x));
+    }
+
     [Fact]
     public void Refusals_and_empty_answers()
     {

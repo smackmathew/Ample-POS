@@ -12,7 +12,15 @@ public interface IQbposConnection
     string ProcessRequest(string requestXml);
 }
 
-public sealed class QbposException(string message) : Exception(message);
+/// <summary>
+/// A failed request. <see cref="StatusCode"/> is set when QuickBooks POS answered with an
+/// error status (it refused the request); null when the request itself failed (for example
+/// QuickBooks POS ran out of memory building a large answer).
+/// </summary>
+public sealed class QbposException(string message, string? statusCode = null) : Exception(message)
+{
+    public string? StatusCode { get; } = statusCode;
+}
 
 /// <summary>
 /// qbposXML requests and responses, as described in Intuit's QuickBooks POS SDK
@@ -50,7 +58,7 @@ public static class QbposXml
         if (code == "1") return Array.Empty<XElement>();
         if (code != "0" && !severity.Equals("Info", StringComparison.OrdinalIgnoreCase) && !severity.Equals("Warn", StringComparison.OrdinalIgnoreCase))
         {
-            throw new QbposException($"QuickBooks POS refused {queryName} (status {code}): {(string?)rs.Attribute("statusMessage") ?? "no message"}");
+            throw new QbposException($"QuickBooks POS refused {queryName} (status {code}): {(string?)rs.Attribute("statusMessage") ?? "no message"}", code);
         }
         return rs.Elements(retName).ToList();
     }
