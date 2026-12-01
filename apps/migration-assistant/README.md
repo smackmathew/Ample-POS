@@ -25,6 +25,12 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
+Progress: a box above the log shows the step (for example "Reading sales
+history, step 4 of 4"), what it's on ("Week of 7 Apr 2026 · 3,412 receipts so
+far · week 18 of 104"), a bar for the whole read, and a clock that says when
+QuickBooks POS is still working on a slow piece. Sending and importing show a
+moving bar and the current step.
+
 Reading in pieces: QuickBooks POS runs out of memory (0x8000FFFF) building one
 huge answer, so items, customers and vendors are read a year at a time by
 creation date (`TimeCreatedRangeFilter`), asking only for the fields the
