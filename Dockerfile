@@ -4,7 +4,8 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS assistant
 WORKDIR /src
 COPY apps/migration-assistant/ .
 RUN dotnet test tests/AmpleMigration.Tests -c Release \
- && dotnet publish src/AmpleMigration.App -c Release -o /out
+ && dotnet publish src/AmpleMigration.App -c Release -o /out \
+ && sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/AmpleMigration.App/AmpleMigration.App.csproj > /out/assistant-version.txt
 
 # One container running the API and the web admin hub (see deploy/start.mjs).
 FROM node:22-slim
@@ -14,6 +15,8 @@ RUN corepack enable
 
 COPY . .
 COPY --from=assistant /out/AmplePOS-Migration-Assistant.exe apps/web/public/downloads/AmplePOS-Migration-Assistant.exe
+# Its version, so the download is saved with it in the name (no mixing up an old copy).
+COPY --from=assistant /out/assistant-version.txt apps/web/public/downloads/AmplePOS-Migration-Assistant.version
 # The mobile app isn't part of the server image.
 RUN pnpm install --frozen-lockfile --filter "@pos/api..." --filter "@pos/web..."
 # Then merge public/ into the server bundle. Next may already have put public/downloads there (the import

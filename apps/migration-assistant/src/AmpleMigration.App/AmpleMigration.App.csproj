@@ -9,7 +9,7 @@
     <AssemblyName>AmplePOS-Migration-Assistant</AssemblyName>
     <Product>Ample POS Migration Assistant</Product>
     <Company>Ample POS</Company>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- QuickBooks POS's SDK request processor is a 32-bit COM component. -->
     <PlatformTarget>x86</PlatformTarget>
