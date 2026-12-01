@@ -25,8 +25,8 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
-The window is a four-step wizard (one page per step, Back and Next) styled
-like the website: rounded fields and buttons, navy and green, larger text.
+The window is a four-step wizard (one page per step, Back and Next) that opens
+maximized with each step centered, styled like the website: rounded fields and buttons, navy and green, larger text.
 Progress: on steps 3 and 4 a box shows the step (for example "Reading sales
 history, step 4 of 4"), what it's on ("Week of 7 Apr 2026 · 3,412 receipts so
 far · week 18 of 104"), a bar for the whole read, and a clock that says when
@@ -85,9 +85,10 @@ company. Use a copy of the company, or a test business in Ample POS.
 5. Step 3: tick everything, sales since a recent month (keeps the first test
    quick) → *Read from QuickBooks POS*. QuickBooks POS asks whether to allow
    the Assistant the first time: allow it. → *Next: check and import*.
-6. Step 4: *Send for preview*. Compare the counts with QuickBooks POS (number
-   of items, customers, vendors). Then *Import everything* and open the
-   migration report.
+6. Step 4: the preview runs by itself on the way in (it saves nothing).
+   Compare the counts with QuickBooks POS (number of items, customers,
+   vendors). *Import everything* turns green when it can run: choose it, then
+   open the migration report. *Preview again* re-runs the preview.
 7. Whatever happens, choose *Save diagnostic file…* (bottom left) and send it
    over; *Show details* opens the log. It holds
    each request, QuickBooks POS's status answers and the first three records
