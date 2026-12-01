@@ -1,16 +1,21 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Text;
 
 namespace AmpleMigration.App;
 
 /// <summary>
-/// The Assistant's one window: connect to Ample POS, connect to QuickBooks POS,
-/// choose what to bring over and read it, then send it for preview and import.
+/// The Assistant's window: four steps, one page each, with Back and Next.
+/// 1. Connect Ample POS to QB POS (pairing code), 2. Connect to QuickBooks POS,
+/// 3. Choose what to bring over and read it, 4. Check and import.
 /// </summary>
 public sealed class MainForm : Form
 {
-    private static readonly Color Navy = Color.FromArgb(0x0B, 0x2E, 0x50);
-    private static readonly Color Green = Color.FromArgb(0x13, 0x80, 0x3F);
+    /// <summary>Ample POS lives here. (AMPLE_POS_SITE overrides it for testing against another copy.)</summary>
+    public static string AmpleSite =>
+        Environment.GetEnvironmentVariable("AMPLE_POS_SITE") is { Length: > 0 } site ? AmpleClient.NormalizeSite(site) : "https://amplepos.net";
+
+    private const int PageWidth = 1100;
 
     private readonly Settings settings = Settings.Load();
     private readonly Diagnostics diagnostics = new();
@@ -18,148 +23,335 @@ public sealed class MainForm : Form
     private QbposData? data;
     private ReadOptions? readOptions;
     private IReadOnlyList<UploadedFile>? uploaded;
+    private int page;
+    private bool connected;
+    private bool readDone;
 
-    // Step 1: Ample POS
-    private readonly TextBox site = new() { Width = 320 };
-    private readonly TextBox code = new() { Width = 140, CharacterCasing = CharacterCasing.Upper, PlaceholderText = "ABCD-EFGH" };
-    private readonly Button connectAmple = new() { Text = "Connect", AutoSize = true };
-    private readonly Label ampleStatus = new() { AutoSize = true };
+    // Frame
+    private readonly StepBar steps = new("Connect", "QuickBooks POS", "Choose", "Import");
+    private readonly Card card = new() { Dock = DockStyle.Fill };
+    private readonly Panel[] pages = new Panel[4];
+    private readonly RoundButton back = new("Back", primary: false);
+    private readonly RoundButton next = new("Next");
+    private readonly LinkLabel showDetails = Link("Show details");
+    private readonly LinkLabel saveDiagnostics = Link("Save diagnostic file…");
 
-    // Step 2: QuickBooks POS
-    private readonly TextBox computer = new() { Width = 200 };
-    private readonly TextBox company = new() { Width = 260, PlaceholderText = "the company data name" };
-    private readonly ComboBox version = new() { Width = 80, DropDownStyle = ComboBoxStyle.DropDownList };
+    // Page 1: Ample POS
+    private readonly TextBox code = new() { CharacterCasing = CharacterCasing.Upper, PlaceholderText = "ABCD-EFGH" };
+    private readonly RoundButton connectAmple = new("Connect");
+    private readonly ConnectionIcon plug = new();
+    private readonly Label connection = Theme.Label("Not connected", Theme.Big, Theme.Muted);
+    private readonly Label business = Theme.Label("", Theme.Body, Theme.Muted);
+    private readonly LinkLabel disconnect = Link("Connect a different business");
 
-    // Step 3: what to bring over
-    private readonly CheckBox items = new() { Text = "Items, departments and stock", Checked = true, AutoSize = true };
-    private readonly ComboBox location = new() { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly CheckBox customers = new() { Text = "Customers", Checked = true, AutoSize = true };
-    private readonly CheckBox vendors = new() { Text = "Vendors (suppliers)", Checked = true, AutoSize = true };
-    private readonly CheckBox sales = new() { Text = "Sales history since", Checked = true, AutoSize = true };
-    private readonly DateTimePicker salesFrom = new() { Width = 130, Format = DateTimePickerFormat.Short };
-    private readonly Button read = new() { Text = "Read from QuickBooks POS", AutoSize = true };
+    // Page 2: QuickBooks POS
+    private readonly TextBox computer = new();
+    private readonly TextBox company = new() { PlaceholderText = "the company data name" };
+    private readonly ComboBox version = new() { DropDownStyle = ComboBoxStyle.DropDownList };
 
-    // Step 4: send and import
-    private readonly ListView results = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable };
-    private readonly Button preview = new() { Text = "Send for preview", AutoSize = true, Enabled = false };
-    private readonly Button import = new() { Text = "Import everything", AutoSize = true, Enabled = false };
-    private readonly LinkLabel report = new() { Text = "Open the migration report in Ample POS", AutoSize = true, Visible = false };
+    // Page 3: what to bring over
+    private readonly CheckBox items = Check("Items, departments and stock");
+    private readonly ComboBox location = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly CheckBox customers = Check("Customers");
+    private readonly CheckBox vendors = Check("Vendors (suppliers)");
+    private readonly CheckBox sales = Check("Sales history since");
+    private readonly DateTimePicker salesFrom = new() { Format = DateTimePickerFormat.Short };
+    private readonly RoundButton read = new("Read from QuickBooks POS");
 
-    // Progress: what it's doing now, how far through, and that it's still alive.
-    private readonly Label statusStep = new() { Text = "Ready.", AutoSize = true, Font = new Font("Segoe UI Semibold", 10.5f), ForeColor = Navy };
-    private readonly Label statusDetail = new() { Text = "", AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Color.Black };
-    private readonly ProgressBar bar = new() { Width = 560, Height = 18, Minimum = 0, Maximum = 1000, Style = ProgressBarStyle.Continuous };
-    private readonly Label statusTime = new() { Text = "", AutoSize = true, ForeColor = Color.DimGray };
+    // Page 4: check and import
+    private readonly ListView results = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.FixedSingle };
+    private readonly RoundButton preview = new("Send for preview", primary: false) { Enabled = false };
+    private readonly RoundButton import = new("Import everything") { Enabled = false };
+    private readonly LinkLabel report = Link("Open the migration report in Ample POS");
+
+    // Progress (shown on pages 3 and 4): what it's doing now, how far through, and that it's still alive.
+    private readonly Panel progressBox = new() { Width = PageWidth, Height = 150, Visible = false };
+    private readonly Label statusStep = Theme.Label("", Theme.Strong, Theme.Navy);
+    private readonly Label statusDetail = Theme.Label("", Theme.Body, Theme.Text, PageWidth);
+    private readonly ProgressBar bar = new() { Width = 760, Height = 14, Minimum = 0, Maximum = 1000, Style = ProgressBarStyle.Continuous };
+    private readonly Label statusTime = Theme.Label("", Theme.Small, Theme.Muted);
+    private readonly RoundButton stop = new("Stop", primary: false) { Visible = false };
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 1000 };
     private DateTime startedAt;
     private DateTime lastUpdateAt;
     private bool busy;
 
-    private readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    private readonly Button saveDiagnostics = new() { Text = "Save diagnostic file…", AutoSize = true };
-    private readonly Button stop = new() { Text = "Stop", AutoSize = true, Enabled = false };
+    // The log, kept out of the way: "Show details" opens it.
+    private readonly StringBuilder logText = new();
+    private Form? detailsWindow;
+    private TextBox? detailsBox;
 
     public MainForm()
     {
         // The version in the title bar: easy to check which copy is running.
         Text = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Font = new Font("Segoe UI", 9.5f);
-        // Wide, not tall: setup on the left, import, progress and log on the right, all in view.
-        // 1240 × 760 fits a 1366 × 768 screen with the taskbar.
-        MinimumSize = new Size(1120, 700);
+        Font = Theme.Body;
+        MinimumSize = new Size(1180, 720);
         Size = new Size(1240, 760);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.White;
+        BackColor = Theme.Page;
 
         version.Items.AddRange(new object[] { "19", "18", "12", "11" });
-        site.Text = settings.Site;
         computer.Text = settings.Computer;
         company.Text = settings.CompanyData;
         version.SelectedItem = version.Items.Contains(settings.Version) ? settings.Version : "19";
         salesFrom.Value = DateTime.Today.AddYears(-2);
-        results.Columns.Add("What", 190);
-        results.Columns.Add("Rows", 62, HorizontalAlignment.Right);
-        results.Columns.Add("New", 62, HorizontalAlignment.Right);
-        results.Columns.Add("Update", 62, HorizontalAlignment.Right);
-        results.Columns.Add("Skipped", 62, HorizontalAlignment.Right);
-        results.Columns.Add("Status", 150);
+        results.Font = Theme.Body;
+        results.Columns.Add("What", 300);
+        results.Columns.Add("Rows", 100, HorizontalAlignment.Right);
+        results.Columns.Add("New", 100, HorizontalAlignment.Right);
+        results.Columns.Add("Update", 100, HorizontalAlignment.Right);
+        results.Columns.Add("Skipped", 100, HorizontalAlignment.Right);
+        results.Columns.Add("Status", 340);
+        report.Visible = false;
 
-        // Left: the setup steps. Right: check and import, progress, and the log (which takes the rest).
-        var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = new Padding(0) };
-        left.Controls.Add(Step("1. Connect to Ample POS",
-            "In Ample POS, go to Import & export and choose “Make a pairing code”. Type the code here.",
-            Row(Label("Ample POS address"), site),
-            Row(Label("Pairing code"), code, connectAmple),
-            ampleStatus));
-        left.Controls.Add(Step("2. Connect to QuickBooks POS",
-            "Run this with QuickBooks POS open and signed in as an administrator. Computer name is the computer that holds the company data (the server workstation); " +
-            "company data is the name you open in QuickBooks POS. The first time, QuickBooks POS asks whether to allow the Assistant: choose yes.",
-            Row(Label("Computer name"), computer),
-            Row(Label("Company data"), company),
-            Row(Label("QuickBooks POS version"), version)));
-        left.Controls.Add(Step("3. Choose what to bring over",
-            "Nothing changes in QuickBooks POS: the Assistant only reads.",
-            Row(items, Label("stock at", 60), location),
-            Row(customers, vendors),
-            Row(sales, salesFrom, read)));
+        pages[0] = ConnectPage();
+        pages[1] = QuickBooksPage();
+        pages[2] = ChoosePage();
+        pages[3] = ImportPage();
+        BuildProgressBox();
 
-        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(0) };
-        right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var resultsPanel = new Panel { Height = 150, Width = ContentWidth };
-        results.Dock = DockStyle.Fill;
-        resultsPanel.Controls.Add(results);
-        right.Controls.Add(Step("4. Check and import",
-            "“Send for preview” shows what will be added or updated; nothing is saved in Ample POS yet. You can undo an import in Ample POS under Import & export.",
-            resultsPanel,
-            Row(preview, import, report)));
-        right.Controls.Add(Step("Progress", null, statusStep, statusDetail, bar, statusTime));
-        right.Controls.Add(Row(stop, saveDiagnostics));
-        log.Dock = DockStyle.Fill;
-        log.Margin = new Padding(3, 3, 3, 0);
-        right.Controls.Add(log);
+        // Header: title and the step bar. Footer: details links on the left, Back and Next on the right.
+        var header = new Panel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(32, 18, 32, 0) };
+        var title = Theme.Label("Move from QuickBooks POS to Ample POS", Theme.Title, Theme.Navy);
+        title.Location = new Point(32, 14);
+        steps.SetBounds(32, 58, 1000, 40);
+        header.Controls.Add(title);
+        header.Controls.Add(steps);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Padding = new Padding(12, 8, 12, 12) };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var header = Header();
-        layout.Controls.Add(header, 0, 0);
-        layout.SetColumnSpan(header, 2);
-        layout.Controls.Add(left, 0, 1);
-        layout.Controls.Add(right, 1, 1);
-        Controls.Add(layout);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 76, Padding = new Padding(32, 14, 32, 18) };
+        var links = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
+        links.Controls.Add(showDetails);
+        links.Controls.Add(saveDiagnostics);
+        var nav = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight };
+        nav.Controls.Add(back);
+        nav.Controls.Add(next);
+        next.Margin = new Padding(0);
+        footer.Controls.Add(links);
+        footer.Controls.Add(nav);
+
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(32, 8, 32, 0) };
+        foreach (var p in pages)
+        {
+            p.Dock = DockStyle.Fill;
+            p.Visible = false;
+            card.Controls.Add(p);
+        }
+        body.Controls.Add(card);
+
+        Controls.Add(body);
+        Controls.Add(footer);
+        Controls.Add(header);
 
         connectAmple.Click += async (_, _) => await Busy(ConnectAmple, "Connecting to Ample POS");
+        code.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await Busy(ConnectAmple, "Connecting to Ample POS");
+        };
+        disconnect.LinkClicked += (_, _) => Disconnect();
         read.Click += async (_, _) => await Busy(ReadQbpos, "Reading from QuickBooks POS");
         preview.Click += async (_, _) => await Busy(SendPreview, "Sending for preview");
         import.Click += async (_, _) => await Busy(ImportAll, "Importing into Ample POS");
-        clock.Tick += (_, _) => ShowTime();
+        back.Click += (_, _) => ShowPage(page - 1);
+        next.Click += (_, _) => GoNext();
         stop.Click += (_, _) => cancel?.Cancel();
-        report.LinkClicked += (_, _) => Open($"{AmpleClient.NormalizeSite(site.Text)}/b/{settings.TenantId}/import/reconciliation");
-        saveDiagnostics.Click += (_, _) => SaveDiagnostics();
+        clock.Tick += (_, _) => ShowTime();
+        report.LinkClicked += (_, _) => Open($"{AmpleSite}/b/{settings.TenantId}/import/reconciliation");
+        showDetails.LinkClicked += (_, _) => ShowDetails();
+        saveDiagnostics.LinkClicked += (_, _) => SaveDiagnostics();
         items.CheckedChanged += (_, _) => location.Enabled = items.Checked;
         sales.CheckedChanged += (_, _) => salesFrom.Enabled = sales.Checked;
+        computer.TextChanged += (_, _) => UpdateNav();
+        company.TextChanged += (_, _) => UpdateNav();
         Shown += async (_, _) => await Busy(Resume, "Connecting to Ample POS");
+
+        SetConnected(false);
+        ShowPage(0);
+    }
+
+    // --- pages -----------------------------------------------------------------
+
+    private Panel ConnectPage()
+    {
+        var p = Page("Connect Ample POS to QB POS",
+            "In Ample POS, open Import & export and choose “Make a pairing code”. Type the code here. You only do this once on this computer.");
+        var left = Column(560);
+        left.Controls.Add(Caption("Ample POS address"));
+        // Always amplepos.net: shown, not edited.
+        var site = Theme.Label(AmpleSite, Theme.Strong, Theme.Navy);
+        site.Margin = new Padding(0, 0, 0, 18);
+        left.Controls.Add(site);
+        left.Controls.Add(Caption("Pairing code"));
+        left.Controls.Add(Row(new Field(code, 240) { Margin = new Padding(0, 0, 12, 0) }, connectAmple));
+
+        var right = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(60, 0, 0, 0) };
+        plug.Margin = new Padding(0, 0, 0, 8);
+        right.Controls.Add(plug);
+        right.Controls.Add(connection);
+        right.Controls.Add(business);
+        right.Controls.Add(disconnect);
+
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        row.Controls.Add(left);
+        row.Controls.Add(right);
+        p.Controls.Add(row);
+        return p;
+    }
+
+    private Panel QuickBooksPage()
+    {
+        var p = Page("Connect to QuickBooks POS",
+            "Run this with QuickBooks POS open and signed in as an administrator. The first time, QuickBooks POS asks whether to allow the Assistant: choose yes.");
+        var col = Column(PageWidth);
+        col.Controls.Add(Caption("Computer name"));
+        col.Controls.Add(Hint("The computer that holds the company data (the server workstation), which may not be this one."));
+        col.Controls.Add(new Field(computer, 360));
+        col.Controls.Add(Caption("Company data"));
+        col.Controls.Add(Hint("The name you open in QuickBooks POS."));
+        col.Controls.Add(new Field(company, 360));
+        col.Controls.Add(Caption("QuickBooks POS version"));
+        col.Controls.Add(new Field(version, 140));
+        p.Controls.Add(col);
+        return p;
+    }
+
+    private Panel ChoosePage()
+    {
+        var p = Page("Choose what to bring over", "Nothing changes in QuickBooks POS: the Assistant only reads. Untick anything you’ve already brought over.");
+        var col = Column(PageWidth);
+        var stockAt = Theme.Label("stock at", Theme.Body, Theme.Muted);
+        stockAt.Margin = new Padding(16, 10, 10, 0);
+        col.Controls.Add(Row(items, stockAt, new Field(location, 280) { Margin = new Padding(0) }));
+        col.Controls.Add(Row(customers));
+        col.Controls.Add(Row(vendors));
+        col.Controls.Add(Row(sales, new Field(salesFrom, 200) { Margin = new Padding(8, 0, 0, 0) }));
+        read.Margin = new Padding(0, 10, 0, 0);
+        col.Controls.Add(read);
+        p.Controls.Add(col);
+        return p;
+    }
+
+    private Panel ImportPage()
+    {
+        var p = Page("Check and import",
+            "“Send for preview” shows what will be added or updated: nothing is saved yet. Then import. You can undo an import in Ample POS under Import & export.");
+        var col = Column(PageWidth);
+        results.Size = new Size(PageWidth - 60, 170);
+        results.Margin = new Padding(0, 0, 0, 14);
+        col.Controls.Add(results);
+        report.Margin = new Padding(16, 12, 0, 0);
+        col.Controls.Add(Row(preview, import, report));
+        p.Controls.Add(col);
+        return p;
+    }
+
+    private void BuildProgressBox()
+    {
+        var col = Column(PageWidth);
+        col.Margin = new Padding(0);
+        col.Controls.Add(statusStep);
+        col.Controls.Add(statusDetail);
+        bar.Margin = new Padding(0, 4, 16, 0);
+        stop.Height = 36;
+        col.Controls.Add(Row(bar, stop));
+        statusTime.Margin = new Padding(0, 6, 0, 0);
+        col.Controls.Add(statusTime);
+        var divider = new Panel { Height = 1, Width = PageWidth - 60, BackColor = Theme.Line, Margin = new Padding(0, 6, 0, 14) };
+        progressBox.Controls.Add(col);
+        col.Location = new Point(0, 16);
+        divider.Location = new Point(0, 0);
+        progressBox.Controls.Add(divider);
+    }
+
+    // --- navigation -----------------------------------------------------------
+
+    private void ShowPage(int index)
+    {
+        page = Math.Clamp(index, 0, pages.Length - 1);
+        for (var i = 0; i < pages.Length; i++) pages[i].Visible = i == page;
+        steps.Current = page;
+        // The progress box follows the read (page 3) and the import (page 4).
+        if (page >= 2)
+        {
+            var host = (FlowLayoutPanel)pages[page].Controls[0];
+            host.Controls.Add(progressBox);
+        }
+        UpdateNav();
+    }
+
+    private void UpdateNav()
+    {
+        back.Visible = page > 0;
+        next.Visible = page < pages.Length - 1;
+        next.Text = page switch
+        {
+            2 => "Next: check and import",
+            _ => "Next",
+        };
+        next.Enabled = !busy && page switch
+        {
+            0 => connected,
+            1 => !string.IsNullOrWhiteSpace(company.Text) && !string.IsNullOrWhiteSpace(computer.Text),
+            2 => readDone,
+            _ => false,
+        };
+        back.Enabled = !busy;
+        steps.SetDone(0, connected);
+        steps.SetDone(1, connected && !string.IsNullOrWhiteSpace(settings.CompanyData));
+        steps.SetDone(2, readDone);
+    }
+
+    private void GoNext()
+    {
+        if (page == 1)
+        {
+            settings.Computer = computer.Text.Trim();
+            settings.CompanyData = company.Text.Trim();
+            settings.Version = (string)version.SelectedItem!;
+            settings.Save();
+        }
+        ShowPage(page + 1);
+    }
+
+    private void SetConnected(bool on)
+    {
+        connected = on;
+        plug.Connected = on;
+        connection.Text = on ? "Connected" : "Not connected";
+        connection.ForeColor = on ? Theme.Brand : Theme.Muted;
+        business.Text = on ? $"to {settings.BusinessName}" : "Type the pairing code to connect.";
+        disconnect.Visible = on;
+        UpdateNav();
+    }
+
+    private void Disconnect()
+    {
+        settings.ApiKey = null;
+        settings.TenantId = null;
+        settings.BusinessName = null;
+        settings.Save();
+        location.Items.Clear();
+        SetConnected(false);
+        code.Focus();
     }
 
     // --- steps -----------------------------------------------------------------
 
     private async Task Resume(CancellationToken token)
     {
-        if (settings.ApiKey is null || settings.BusinessName is null) return;
-        ampleStatus.Text = $"Connected to {settings.BusinessName}.";
-        ampleStatus.ForeColor = Green;
+        // A key saved for another address (a test copy) doesn't count here.
+        if (settings.ApiKey is null || settings.BusinessName is null || AmpleClient.NormalizeSite(settings.Site) != AmpleSite) return;
+        SetConnected(true);
         await LoadLocations(token);
     }
 
     private async Task ConnectAmple(CancellationToken token)
     {
-        using var client = new AmpleClient(site.Text);
+        if (string.IsNullOrWhiteSpace(code.Text)) throw new AmpleException("Type the pairing code from Ample POS.");
+        using var client = new AmpleClient(AmpleSite);
         var pairing = await client.PairAsync(code.Text, computer.Text, token);
         settings.Site = client.SiteAddress;
         settings.TenantId = pairing.TenantId;
@@ -167,8 +359,7 @@ public sealed class MainForm : Form
         settings.ApiKey = pairing.ApiKey;
         settings.Save();
         code.Text = "";
-        ampleStatus.Text = $"Connected to {pairing.BusinessName}.";
-        ampleStatus.ForeColor = Green;
+        SetConnected(true);
         Log($"Connected to {pairing.BusinessName} at {client.SiteAddress}.");
         await LoadLocations(token);
     }
@@ -185,11 +376,8 @@ public sealed class MainForm : Form
 
     private async Task ReadQbpos(CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(company.Text)) throw new QbposException("Type the company data name you open in QuickBooks POS.");
-        settings.Computer = computer.Text.Trim();
-        settings.CompanyData = company.Text.Trim();
-        settings.Version = (string)version.SelectedItem!;
-        settings.Save();
+        if (string.IsNullOrWhiteSpace(settings.CompanyData)) throw new QbposException("Type the company data name you open in QuickBooks POS (step 2).");
+        readDone = false;
         readOptions = new ReadOptions(items.Checked, customers.Checked, vendors.Checked, sales.Checked, DateOnly.FromDateTime(salesFrom.Value), DateOnly.FromDateTime(DateTime.Today));
         var connectionString = QbposComConnection.ConnectionString(settings.Computer, settings.CompanyData, settings.Version);
         Log($"Connecting to QuickBooks POS ({connectionString})…");
@@ -208,7 +396,10 @@ public sealed class MainForm : Form
         uploaded = null;
         preview.Enabled = files.Count > 0;
         import.Enabled = false;
-        Log($"Read {data.Items.Count:N0} items, {data.Customers.Count:N0} customers, {data.Vendors.Count:N0} vendors and {data.SalesReceipts.Count:N0} receipts.");
+        readDone = true;
+        var summary = $"Read {data.Items.Count:N0} items, {data.Customers.Count:N0} customers, {data.Vendors.Count:N0} vendors and {data.SalesReceipts.Count:N0} receipts.";
+        Log(summary);
+        statusDetail.Text = summary + " Choose “Next: check and import”.";
     }
 
     private async Task SendPreview(CancellationToken token)
@@ -216,7 +407,7 @@ public sealed class MainForm : Form
         if (data is null || readOptions is null) return;
         if ((readOptions.Items || readOptions.Sales) && location.SelectedItem is not Choice)
         {
-            throw new AmpleException("Choose the store (location) for stock and sales history.");
+            throw new AmpleException("Choose the store (location) for stock and sales history, on the “Choose” step.");
         }
         using var client = Ample();
         uploaded = await new Migration(client).PreviewAsync(Migration.Files(data, readOptions), (location.SelectedItem as Choice)?.Id, new Progress<string>(Log), token);
@@ -246,6 +437,7 @@ public sealed class MainForm : Form
             ? $"Done. The migration report shows all {summary.Checks} checks matching."
             : $"Done. The migration report shows {summary.Checks - summary.Matching} of {summary.Checks} checks differing; open it to see where.");
         report.Visible = true;
+        steps.SetDone(3, true);
     }
 
     private void ShowResults()
@@ -259,16 +451,16 @@ public sealed class MainForm : Form
             results.Items.Add(new ListViewItem(new[]
             {
                 u.File.Name, u.File.Rows.ToString("N0"), c?.Create.ToString("N0") ?? "", c?.Update.ToString("N0") ?? "", c?.Error.ToString("N0") ?? "", status,
-            }) { ForeColor = u.Error is null ? Color.Black : Color.Firebrick });
+            }) { ForeColor = u.Error is null ? Theme.Text : Theme.Danger });
         }
     }
 
-    // --- helpers ---------------------------------------------------------------
+    // --- running ---------------------------------------------------------------
 
     private AmpleClient Ample()
     {
-        var key = settings.ApiKey ?? throw new AmpleException("Connect to Ample POS first (step 1).");
-        return new AmpleClient(settings.Site, key);
+        var key = settings.ApiKey ?? throw new AmpleException("Connect Ample POS first (step 1).");
+        return new AmpleClient(AmpleSite, key);
     }
 
     private async Task Busy(Func<CancellationToken, Task> work, string title)
@@ -276,9 +468,17 @@ public sealed class MainForm : Form
         cancel = new CancellationTokenSource();
         UseWaitCursor = true;
         busy = true;
+        var buttons = new Button[] { connectAmple, read, preview, import };
+        foreach (var b in buttons) b.Tag = b.Enabled;
+        foreach (var b in buttons) b.Enabled = false;
+        UpdateNav();
         startedAt = lastUpdateAt = DateTime.Now;
+        // The progress box shows on the read and import pages.
+        var showProgress = page >= 2;
+        progressBox.Visible = showProgress;
+        stop.Visible = showProgress;
         statusStep.Text = title;
-        statusStep.ForeColor = Navy;
+        statusStep.ForeColor = Theme.Navy;
         statusDetail.Text = "";
         // Moving until there's a real measure of progress (reading QuickBooks POS reports one).
         bar.Style = ProgressBarStyle.Marquee;
@@ -286,9 +486,6 @@ public sealed class MainForm : Form
         ShowTime();
         clock.Start();
         var failed = false;
-        foreach (var b in new[] { connectAmple, read, preview, import }) b.Tag = b.Enabled;
-        foreach (var b in new[] { connectAmple, read, preview, import }) b.Enabled = false;
-        stop.Enabled = true;
         try
         {
             await work(cancel.Token);
@@ -309,21 +506,22 @@ public sealed class MainForm : Form
             failed = true;
             diagnostics.Note(e.ToString());
             Log($"Something went wrong: {e.Message}");
-            MessageBox.Show(this, $"Something went wrong: {e.Message}\n\nSave a diagnostic file and send it to Ample POS support.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Something went wrong: {e.Message}\n\nSave a diagnostic file (bottom left) and send it to Ample POS support.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            foreach (var b in new[] { connectAmple, read, preview, import }) b.Enabled = b.Tag is true;
+            foreach (var b in buttons) b.Enabled = b.Tag is true;
             connectAmple.Enabled = read.Enabled = true;
-            stop.Enabled = false;
-            UseWaitCursor = false;
             busy = false;
+            stop.Visible = false;
+            UseWaitCursor = false;
             clock.Stop();
             bar.Style = ProgressBarStyle.Continuous;
             bar.Value = failed ? bar.Value : bar.Maximum;
             statusStep.Text = failed ? $"{title}: stopped" : $"{title}: done";
-            statusStep.ForeColor = failed ? Color.Firebrick : Green;
+            statusStep.ForeColor = failed ? Theme.Danger : Theme.Brand;
             statusTime.Text = $"Took {Elapsed(DateTime.Now - startedAt)}.";
+            UpdateNav();
         }
     }
 
@@ -351,19 +549,13 @@ public sealed class MainForm : Form
 
     private static string Elapsed(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
 
-    private void SaveDiagnostics()
-    {
-        using var dialog = new SaveFileDialog { FileName = $"ample-migration-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.txt", Filter = "Text file|*.txt" };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        var header = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}\nQuickBooks POS version {settings.Version}\nWindows {Environment.OSVersion}\n" +
-            "Names, emails, phone numbers and addresses are masked.\n\n--- log\n" + log.Text;
-        File.WriteAllText(dialog.FileName, diagnostics.Report(header));
-        Log($"Saved {dialog.FileName}");
-    }
+    // --- details and diagnostics -----------------------------------------------
 
     private void Log(string line)
     {
-        log.AppendText($"{DateTime.Now:HH:mm:ss}  {line}{Environment.NewLine}");
+        var entry = $"{DateTime.Now:HH:mm:ss}  {line}{Environment.NewLine}";
+        logText.Append(entry);
+        detailsBox?.AppendText(entry);
         // While sending or importing, the latest step is the status too.
         if (busy && bar.Style == ProgressBarStyle.Marquee)
         {
@@ -372,58 +564,103 @@ public sealed class MainForm : Form
         }
     }
 
+    private void ShowDetails()
+    {
+        if (detailsWindow is { IsDisposed: false })
+        {
+            detailsWindow.Activate();
+            return;
+        }
+        detailsBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font("Consolas", 10f), BackColor = Color.White };
+        detailsBox.Text = logText.ToString();
+        detailsWindow = new Form { Text = "Details", Size = new Size(820, 480), StartPosition = FormStartPosition.CenterParent, Icon = Icon, Padding = new Padding(8) };
+        detailsWindow.Controls.Add(detailsBox);
+        detailsWindow.FormClosed += (_, _) => detailsBox = null;
+        detailsWindow.Show(this);
+        detailsBox.SelectionStart = detailsBox.TextLength;
+        detailsBox.ScrollToCaret();
+    }
+
+    private void SaveDiagnostics()
+    {
+        using var dialog = new SaveFileDialog { FileName = $"ample-migration-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.txt", Filter = "Text file|*.txt" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var header = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}\nQuickBooks POS version {settings.Version}\nWindows {Environment.OSVersion}\n" +
+            "Names, emails, phone numbers and addresses are masked.\n\n--- log\n" + logText;
+        File.WriteAllText(dialog.FileName, diagnostics.Report(header));
+        Log($"Saved {dialog.FileName}");
+    }
+
     private static void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
-    /// <summary>Width of what's inside each step box (each column is about 600 wide at the normal window size).</summary>
-    private const int ContentWidth = 560;
+    // --- building blocks -------------------------------------------------------
 
-    private static Control Header()
+    /// <summary>A page: big title, a line of help, then its content (a top-down flow).</summary>
+    private static Panel Page(string title, string help)
     {
-        var title = new Label { Text = "Move from QuickBooks POS to Ample POS", AutoSize = true, Font = new Font("Segoe UI Semibold", 14f), ForeColor = Navy, Margin = new Padding(3, 0, 12, 0) };
-        var sub = new Label
-        {
-            Text = "Reads your QuickBooks POS data and brings it into Ample POS. Nothing in QuickBooks POS is changed.",
-            AutoSize = true,
-            ForeColor = Color.DimGray,
-            Margin = new Padding(3, 8, 3, 0),
-        };
-        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 4) };
-        panel.Controls.Add(title);
-        panel.Controls.Add(sub);
-        return panel;
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.White };
+        var t = Theme.Label(title, Theme.Title, Theme.Navy);
+        t.Margin = new Padding(0, 0, 0, 6);
+        flow.Controls.Add(t);
+        flow.Controls.Add(Theme.Label(help, Theme.Body, Theme.Muted, PageWidth - 40));
+        flow.Controls[^1].Margin = new Padding(0, 0, 0, 22);
+        var page = new Panel { BackColor = Color.White };
+        page.Controls.Add(flow);
+        return page;
     }
 
-    private static Control Step(string title, string? help, params Control[] controls)
+    private static FlowLayoutPanel Column(int width) => new()
     {
-        var box = new GroupBox
-        {
-            Text = title,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            MinimumSize = new Size(ContentWidth + 24, 0),
-            Padding = new Padding(8, 6, 8, 6),
-            ForeColor = Navy,
-            Margin = new Padding(3, 3, 3, 6),
-        };
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, ForeColor = Color.Black };
-        if (help is not null) flow.Controls.Add(new Label { Text = help, AutoSize = true, MaximumSize = new Size(ContentWidth, 0), ForeColor = Color.DimGray, Margin = new Padding(3, 2, 3, 4) });
-        foreach (var c in controls) flow.Controls.Add(c);
-        box.Controls.Add(flow);
-        return box;
-    }
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false,
+        AutoSize = true,
+        MinimumSize = new Size(Math.Min(width, PageWidth), 0),
+        Margin = new Padding(0),
+        BackColor = Color.White,
+    };
 
     private static FlowLayoutPanel Row(params Control[] controls)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
-        foreach (var c in controls)
-        {
-            c.Margin = new Padding(3, 2, 6, 2);
-            row.Controls.Add(c);
-        }
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 12), BackColor = Color.White };
+        foreach (var c in controls) row.Controls.Add(c);
         return row;
     }
 
-    private static Label Label(string text, int width = 170) => new() { Text = text, AutoSize = false, Width = width, Height = 26, TextAlign = ContentAlignment.MiddleLeft };
+    private static Label Caption(string text)
+    {
+        var l = Theme.Label(text, Theme.Strong);
+        l.Margin = new Padding(0, 0, 0, 4);
+        return l;
+    }
+
+    private static Label Hint(string text)
+    {
+        var l = Theme.Label(text, Theme.Small, Theme.Muted, 700);
+        l.Margin = new Padding(0, 0, 0, 6);
+        return l;
+    }
+
+    private static CheckBox Check(string text) => new()
+    {
+        Text = text,
+        Checked = true,
+        AutoSize = true,
+        Font = Theme.Body,
+        ForeColor = Theme.Text,
+        Margin = new Padding(0, 10, 0, 0),
+        Padding = new Padding(2),
+    };
+
+    private static LinkLabel Link(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Font = Theme.Body,
+        LinkColor = Theme.Brand,
+        ActiveLinkColor = Theme.Navy,
+        LinkBehavior = LinkBehavior.HoverUnderline,
+        Margin = new Padding(0, 0, 24, 0),
+    };
 
     private sealed record Choice(string Id, string Name)
     {

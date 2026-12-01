@@ -25,7 +25,9 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
-Progress: a box above the log shows the step (for example "Reading sales
+The window is a four-step wizard (one page per step, Back and Next) styled
+like the website: rounded fields and buttons, navy and green, larger text.
+Progress: on steps 3 and 4 a box shows the step (for example "Reading sales
 history, step 4 of 4"), what it's on ("Week of 7 Apr 2026 · 3,412 receipts so
 far · week 18 of 104"), a bar for the whole read, and a clock that says when
 QuickBooks POS is still working on a slow piece. Sending and importing show a
@@ -73,16 +75,21 @@ company. Use a copy of the company, or a test business in Ample POS.
    export → *Download the Migration Assistant*, then *Make a pairing code*.
 2. On the QuickBooks POS PC, open QuickBooks POS on the company and sign in as
    an administrator. Run the Assistant.
-3. Step 1: the Ample POS address and the code → *Connect*.
-4. Step 2: the computer name (filled in), the company data name exactly as
-   QuickBooks POS shows it, and the version.
+3. Step 1, *Connect Ample POS to QB POS*: type the code → *Connect*. The
+   address is always https://amplepos.net (shown, not edited; the
+   `AMPLE_POS_SITE` environment variable points it elsewhere for testing).
+   The plug icon joins up and turns green, and it says *Connected*. → *Next*.
+4. Step 2: the computer that holds the company data (the server
+   workstation), the company data name exactly as QuickBooks POS shows it,
+   and the version. → *Next*.
 5. Step 3: tick everything, sales since a recent month (keeps the first test
    quick) → *Read from QuickBooks POS*. QuickBooks POS asks whether to allow
-   the Assistant the first time: allow it.
+   the Assistant the first time: allow it. → *Next: check and import*.
 6. Step 4: *Send for preview*. Compare the counts with QuickBooks POS (number
    of items, customers, vendors). Then *Import everything* and open the
    migration report.
-7. Whatever happens, choose *Save diagnostic file…* and send it over. It holds
+7. Whatever happens, choose *Save diagnostic file…* (bottom left) and send it
+   over; *Show details* opens the log. It holds
    each request, QuickBooks POS's status answers and the first three records
    of each kind, with names, emails, phones and addresses masked. If a field
    is named differently in your version, that file shows it.
