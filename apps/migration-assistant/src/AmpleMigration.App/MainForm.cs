@@ -89,11 +89,13 @@ public sealed class MainForm : Form
         Text = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = Theme.Body;
-        // Opens filling the screen, with each step centered; 1240 × 760 when restored.
-        MinimumSize = new Size(1180, 720);
-        Size = new Size(1240, 760);
+        // Half again the original 1240 × 760 (1860 × 1140), smaller if the screen is: never past its edges.
+        var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var width = Math.Min(1860, (int)(screen.Width * 0.94));
+        var height = Math.Min(1140, (int)(screen.Height * 0.94));
+        MinimumSize = new Size(Math.Min(1180, width), Math.Min(720, height));
+        Size = new Size(width, height);
         StartPosition = FormStartPosition.CenterScreen;
-        WindowState = FormWindowState.Maximized;
         BackColor = Theme.Page;
 
         version.Items.AddRange(new object[] { "19", "18", "12", "11" });

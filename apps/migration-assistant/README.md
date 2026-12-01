@@ -25,8 +25,8 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
-The window is a four-step wizard (one page per step, Back and Next) that opens
-maximized with each step centered, styled like the website: rounded fields and buttons, navy and green, larger text.
+The window is a four-step wizard (one page per step, Back and Next) that opens at
+1860 × 1140 (smaller on smaller screens) with each step centered, styled like the website: rounded fields and buttons, navy and green, larger text.
 Progress: on steps 3 and 4 a box shows the step (for example "Reading sales
 history, step 4 of 4"), what it's on ("Week of 7 Apr 2026 · 3,412 receipts so
 far · week 18 of 104"), a bar for the whole read, and a clock that says when
