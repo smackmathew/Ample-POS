@@ -3,7 +3,7 @@ import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { formatDateTime, homeTimeZone } from '@/lib/time';
 import type { CurrentTenant, Location } from '@/lib/types';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assistantCode, startImport, undoImport } from '../import-actions';
 
@@ -40,6 +40,16 @@ function result(b: Pick<BatchRow, 'kind' | 'stats'>) {
 /** Built into public/downloads by the deploy (see Dockerfile); absent in local development. */
 const ASSISTANT_FILE = 'AmplePOS-Migration-Assistant.exe';
 
+/** The Assistant's version, written next to it by the deploy (Dockerfile). */
+function readAssistantVersion(): string | null {
+  try {
+    const v = readFileSync(join(process.cwd(), 'public/downloads', 'AmplePOS-Migration-Assistant.version'), 'utf8').trim();
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 const SOURCE = { qbpos: 'QuickBooks POS', ample: 'Ample POS export', other: 'Other system' } as const;
 const STATUS = {
   preview: ['Not imported', 'bg-stone-100 text-stone-600'],
@@ -59,6 +69,7 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
   const zone = homeTimeZone(locations);
   const finished = batches.find((b) => b.id === done && b.status === 'committed');
   const hasAssistant = existsSync(join(process.cwd(), 'public/downloads', ASSISTANT_FILE));
+  const assistantVersion = hasAssistant ? readAssistantVersion() : null;
 
   return (
     <div className="max-w-5xl space-y-8">
@@ -93,9 +104,21 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
         </div>
         <div className="space-y-3 self-center">
           {hasAssistant ? (
-            <a href={`/downloads/${ASSISTANT_FILE}`} download className="btn w-full">
-              Download the Migration Assistant (Windows)
-            </a>
+            <>
+              {/* Saved with its version in the name, so an older copy in Downloads isn't opened by mistake. */}
+              <a
+                href={`/downloads/${ASSISTANT_FILE}${assistantVersion ? `?v=${assistantVersion}` : ''}`}
+                download={assistantVersion ? `AmplePOS-Migration-Assistant-${assistantVersion}.exe` : ASSISTANT_FILE}
+                className="btn w-full"
+              >
+                Download the Migration Assistant (Windows)
+              </a>
+              {assistantVersion && (
+                <p className="text-center text-xs text-stone-500">
+                  Version {assistantVersion}. Delete older copies first; the Assistant shows its version in its title bar.
+                </p>
+              )}
+            </>
           ) : (
             <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">The download is built when Ample POS is deployed; it isn’t in this copy.</p>
           )}

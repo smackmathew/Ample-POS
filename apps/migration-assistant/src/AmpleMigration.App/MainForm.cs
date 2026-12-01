@@ -51,7 +51,8 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Ample POS Migration Assistant";
+        // The version in the title bar: easy to check which copy is running.
+        Text = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 9.5f);
         MinimumSize = new Size(760, 760);
@@ -276,7 +277,7 @@ public sealed class MainForm : Form
     {
         using var dialog = new SaveFileDialog { FileName = $"ample-migration-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.txt", Filter = "Text file|*.txt" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        var header = $"Ample POS Migration Assistant {Application.ProductVersion}\nQuickBooks POS version {settings.Version}\nWindows {Environment.OSVersion}\n" +
+        var header = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}\nQuickBooks POS version {settings.Version}\nWindows {Environment.OSVersion}\n" +
             "Names, emails, phone numbers and addresses are masked.\n\n--- log\n" + log.Text;
         File.WriteAllText(dialog.FileName, diagnostics.Report(header));
         Log($"Saved {dialog.FileName}");
