@@ -25,6 +25,13 @@ QuickBooks POS; nothing there is changed.
 | `VendorQuery` (CompanyName, FirstName, LastName, EMail, Phone) | Suppliers |
 | `SalesReceiptQuery`, a month at a time (TxnDateRangeFilter) | Sales history: one line per item; the receipt's tax shared over its lines; returns negative; voided receipts left out |
 
+Reading in pieces: QuickBooks POS runs out of memory (0x8000FFFF) building one
+huge answer, so items, customers and vendors are read a year at a time by
+creation date (`TimeCreatedRangeFilter`), asking only for the fields the
+Assistant uses (`IncludeRetElement`), and sales a month at a time. A piece it
+still can't answer is split in half (up to 16 splits). If a filter or the field
+list is refused, that list is read the old way.
+
 Connection: `OpenConnection("AmplePOSMigrationAssistant", "Ample POS Migration Assistant")`
 (QuickBooks POS 19 refuses an empty application ID with 0x8004560C), then
 `BeginSession("Computer Name=…;Company Data=…;Version=…")`, qbposXML 3.0
