@@ -8,7 +8,7 @@ namespace AmpleMigration.App;
 /// The first connection makes QuickBooks POS ask an administrator to allow
 /// the Assistant. Call from one STA thread (see StaWorker).
 /// </summary>
-public sealed class QbposComConnection : IQbposConnection, IDisposable
+public sealed class QbposComConnection : IQbposConnection, IQbposReconnect, IDisposable
 {
     public const string ProgId = "QBPOSXMLRPLib.RequestProcessor";
     public const string AppName = "Ample POS Migration Assistant";
@@ -16,7 +16,8 @@ public sealed class QbposComConnection : IQbposConnection, IDisposable
     public const string AppId = "AmplePOSMigrationAssistant";
 
     private readonly object processor;
-    private readonly string ticket;
+    private readonly string connectionString;
+    private string ticket;
     private bool open = true;
 
     /// <summary>"Computer Name=FRONT-PC;Company Data=Harbor Outfitters;Version=19"</summary>
@@ -28,6 +29,7 @@ public sealed class QbposComConnection : IQbposConnection, IDisposable
         var type = Type.GetTypeFromProgID(ProgId)
             ?? throw new QbposException("The QuickBooks POS SDK isn’t on this computer. Run the Assistant on the computer where QuickBooks POS is installed.");
         processor = Activator.CreateInstance(type) ?? throw new QbposException("Couldn’t start the QuickBooks POS SDK.");
+        this.connectionString = connectionString;
         try
         {
             Call("OpenConnection", AppId, AppName);
@@ -41,6 +43,22 @@ public sealed class QbposComConnection : IQbposConnection, IDisposable
     }
 
     public string ProcessRequest(string requestXml) => (string)Call("ProcessRequest", ticket, requestXml)!;
+
+    /// <summary>Ends the session and starts a new one: QuickBooks POS lets go of the memory the old one held.</summary>
+    public void Reconnect()
+    {
+        try
+        {
+            Call("EndSession", ticket);
+            Call("CloseConnection");
+        }
+        catch (QbposException)
+        {
+            // Already gone; open a new one regardless.
+        }
+        Call("OpenConnection", AppId, AppName);
+        ticket = (string)Call("BeginSession", connectionString)!;
+    }
 
     private object? Call(string method, params object[] args)
     {
