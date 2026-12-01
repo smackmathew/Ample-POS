@@ -31,6 +31,7 @@ public sealed class MainForm : Form
     private readonly StepBar steps = new("Connect", "QuickBooks POS", "Choose", "Import");
     private readonly Card card = new() { Dock = DockStyle.Fill };
     private readonly Panel[] pages = new Panel[4];
+    private readonly Panel[] frames = new Panel[4];
     private readonly RoundButton back = new("Back", primary: false);
     private readonly RoundButton next = new("Next");
     private readonly LinkLabel showDetails = Link("Show details");
@@ -60,8 +61,9 @@ public sealed class MainForm : Form
 
     // Page 4: check and import
     private readonly ListView results = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.FixedSingle };
-    private readonly RoundButton preview = new("Send for preview", primary: false) { Enabled = false };
-    private readonly RoundButton import = new("Import everything") { Enabled = false };
+    // The preview runs by itself on the way to this page; "Preview again" re-runs it. Import turns green once it can run.
+    private readonly RoundButton preview = new("Preview again", primary: false) { Enabled = false };
+    private readonly RoundButton import = new("Import everything") { Enabled = false, Green = true };
     private readonly LinkLabel report = Link("Open the migration report in Ample POS");
 
     // Progress (shown on pages 3 and 4): what it's doing now, how far through, and that it's still alive.
@@ -87,9 +89,11 @@ public sealed class MainForm : Form
         Text = $"Ample POS Migration Assistant {Application.ProductVersion.Split('+')[0]}";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = Theme.Body;
+        // Opens filling the screen, with each step centered; 1240 × 760 when restored.
         MinimumSize = new Size(1180, 720);
         Size = new Size(1240, 760);
         StartPosition = FormStartPosition.CenterScreen;
+        WindowState = FormWindowState.Maximized;
         BackColor = Theme.Page;
 
         version.Items.AddRange(new object[] { "19", "18", "12", "11" });
@@ -113,12 +117,20 @@ public sealed class MainForm : Form
         BuildProgressBox();
 
         // Header: title and the step bar. Footer: details links on the left, Back and Next on the right.
-        var header = new Panel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(32, 18, 32, 0) };
+        var header = new Panel { Dock = DockStyle.Top, Height = 124 };
         var title = Theme.Label("Move from QuickBooks POS to Ample POS", Theme.Title, Theme.Navy);
-        title.Location = new Point(32, 14);
-        steps.SetBounds(32, 58, 1000, 40);
+        steps.Height = 44;
         header.Controls.Add(title);
         header.Controls.Add(steps);
+        // Title and step bar centered over the page.
+        void CenterHeader()
+        {
+            title.Location = new Point(Math.Max(32, (header.Width - title.Width) / 2), 22);
+            steps.Width = steps.PreferredWidth + 8;
+            steps.Location = new Point(Math.Max(32, (header.Width - steps.Width) / 2), 72);
+        }
+        header.Resize += (_, _) => CenterHeader();
+        steps.Invalidated += (_, _) => { if (steps.Width != steps.PreferredWidth + 8) CenterHeader(); };
 
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 76, Padding = new Padding(32, 14, 32, 18) };
         var links = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
@@ -132,11 +144,18 @@ public sealed class MainForm : Form
         footer.Controls.Add(nav);
 
         var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(32, 8, 32, 0) };
-        foreach (var p in pages)
+        // Each page sits centered in its own frame; the frame scrolls only if the screen is too small for it.
+        for (var i = 0; i < pages.Length; i++)
         {
-            p.Dock = DockStyle.Fill;
-            p.Visible = false;
-            card.Controls.Add(p);
+            var flow = (FlowLayoutPanel)pages[i];
+            var frame = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.White, Visible = false };
+            frame.Controls.Add(flow);
+            void Center() => flow.Location = new Point(Math.Max(0, (frame.ClientSize.Width - flow.Width) / 2) + frame.AutoScrollPosition.X,
+                Math.Max(0, (frame.ClientSize.Height - flow.Height) / 2) + frame.AutoScrollPosition.Y);
+            frame.Resize += (_, _) => Center();
+            flow.SizeChanged += (_, _) => Center();
+            frames[i] = frame;
+            card.Controls.Add(frame);
         }
         body.Controls.Add(card);
 
@@ -271,7 +290,7 @@ public sealed class MainForm : Form
     private void ShowPage(int index)
     {
         page = Math.Clamp(index, 0, pages.Length - 1);
-        for (var i = 0; i < pages.Length; i++) pages[i].Visible = i == page;
+        for (var i = 0; i < pages.Length; i++) frames[i].Visible = i == page;
         steps.Current = page;
         // The progress box follows the read (page 3) and the import (page 4).
         if (page >= 2)
@@ -310,6 +329,11 @@ public sealed class MainForm : Form
             settings.Save();
         }
         ShowPage(page + 1);
+        // Arriving at "Check and import" after a read: send the preview straight away (it saves nothing).
+        if (page == 3 && readDone && uploaded is null && data is not null)
+        {
+            BeginInvoke(async () => await Busy(SendPreview, "Sending for preview"));
+        }
     }
 
     private void SetConnected(bool on)
@@ -410,6 +434,9 @@ public sealed class MainForm : Form
         ShowResults();
         import.Enabled = uploaded.Any(u => u.Preview is not null);
         Log("Previews are ready. Check the numbers, then choose Import everything.");
+        statusDetail.Text = import.Enabled
+            ? "Previews are ready. Check the numbers, then choose the green Import everything."
+            : "Nothing could be previewed: see the Status column, or Show details.";
     }
 
     private async Task ImportAll(CancellationToken token)
@@ -597,12 +624,20 @@ public sealed class MainForm : Form
     /// </summary>
     private static FlowLayoutPanel Page(string title, string help)
     {
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.White };
+        var flow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White,
+            Padding = new Padding(0, 24, 0, 24),
+        };
         var t = Theme.Label(title, Theme.Title, Theme.Navy);
-        t.Margin = new Padding(0, 0, 0, 6);
+        t.Margin = new Padding(0, 0, 0, 8);
         flow.Controls.Add(t);
         flow.Controls.Add(Theme.Label(help, Theme.Body, Theme.Muted, PageWidth - 40));
-        flow.Controls[^1].Margin = new Padding(0, 0, 0, 22);
+        flow.Controls[^1].Margin = new Padding(0, 0, 0, 32);
         return flow;
     }
 
@@ -618,7 +653,7 @@ public sealed class MainForm : Form
 
     private static FlowLayoutPanel Row(params Control[] controls)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 12), BackColor = Color.White };
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 18), BackColor = Color.White };
         foreach (var c in controls) row.Controls.Add(c);
         return row;
     }
@@ -626,7 +661,7 @@ public sealed class MainForm : Form
     private static Label Caption(string text)
     {
         var l = Theme.Label(text, Theme.Strong);
-        l.Margin = new Padding(0, 0, 0, 4);
+        l.Margin = new Padding(0, 4, 0, 6);
         return l;
     }
 

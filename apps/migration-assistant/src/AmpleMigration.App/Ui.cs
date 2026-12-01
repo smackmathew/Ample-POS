@@ -65,7 +65,7 @@ public sealed class Field : Panel
         Width = width;
         Height = 44;
         Padding = new Padding(12, 0, 10, 0);
-        Margin = new Padding(0, 0, 0, 14);
+        Margin = new Padding(0, 0, 0, 20);
         inner.Font = Theme.Body;
         inner.BackColor = Color.White;
         inner.ForeColor = Theme.Text;
@@ -116,6 +116,10 @@ public sealed class Field : Panel
 public sealed class RoundButton : Button
 {
     public bool Primary { get; }
+
+    /// <summary>Green (the "go" action, such as Import everything) instead of navy, while enabled.</summary>
+    public bool Green { get; set; }
+
     private bool hover;
 
     public RoundButton(string text, bool primary = true)
@@ -155,31 +159,35 @@ public sealed class RoundButton : Button
         var r = new Rectangle(1, 1, Width - 3, Height - 3);
         using var path = Theme.Rounded(r, Theme.Radius);
         Color fill, text, border;
-        if (Primary)
+        if (!Enabled)
         {
-            fill = hover && Enabled ? Theme.NavyStrong : Theme.Navy;
+            // Unavailable reads as unavailable: flat grey, whatever kind of button it is.
+            fill = Theme.Line;
+            text = Color.FromArgb(0xA8, 0xA2, 0x9E);
+            border = Theme.Line;
+        }
+        else if (Green)
+        {
+            fill = hover ? Color.FromArgb(0x0F, 0x6E, 0x37) : Theme.Brand;
+            text = Color.White;
+            border = fill;
+        }
+        else if (Primary)
+        {
+            fill = hover ? Theme.NavyStrong : Theme.Navy;
             text = Color.White;
             border = fill;
         }
         else
         {
-            fill = hover && Enabled ? Theme.Page : Color.White;
+            fill = hover ? Theme.Page : Color.White;
             text = Theme.Text;
-            border = hover && Enabled ? Color.FromArgb(0xA8, 0xA2, 0x9E) : Theme.Border;
-        }
-        if (!Enabled)
-        {
-            fill = Blend(fill, Color.White, 0.5);
-            text = Blend(text, Color.White, 0.5);
-            border = Blend(border, Color.White, 0.5);
+            border = hover ? Color.FromArgb(0xA8, 0xA2, 0x9E) : Theme.Border;
         }
         using (var b = new SolidBrush(fill)) g.FillPath(b, path);
         using (var p = new Pen(border, 1.2f)) g.DrawPath(p, path);
         TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
-
-    private static Color Blend(Color a, Color b, double t) =>
-        Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
 }
 
 /// <summary>A white card with a soft border and rounded corners, like the website's cards.</summary>
@@ -225,6 +233,21 @@ public sealed class StepBar : Control
     {
         get => current;
         set { current = value; Invalidate(); }
+    }
+
+    /// <summary>How wide the bar draws, so it can be centered.</summary>
+    public int PreferredWidth
+    {
+        get
+        {
+            var w = 0;
+            for (var i = 0; i < steps.Length; i++)
+            {
+                w += 38 + TextRenderer.MeasureText(steps[i], i == current ? Theme.Strong : Theme.Body).Width + 14;
+                if (i < steps.Length - 1) w += 54;
+            }
+            return w;
+        }
     }
 
     /// <summary>Marks a step finished even when it's the current one (the import, at the end).</summary>
