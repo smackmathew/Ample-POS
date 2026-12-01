@@ -202,12 +202,16 @@ public sealed class Card : Panel
     }
 }
 
-/// <summary>"1 Connect — 2 QuickBooks POS — 3 Choose — 4 Import", with the current step in navy and finished ones in green.</summary>
+/// <summary>
+/// "1 Connect — 2 QuickBooks POS — 3 Choose — 4 Import". The step you're on stands out: a filled
+/// navy circle, bold navy text and a green bar under it. Steps before it show a green check;
+/// steps after it are grey.
+/// </summary>
 public sealed class StepBar : Control
 {
     private readonly string[] steps;
     private int current;
-    private readonly HashSet<int> done = new();
+    private readonly HashSet<int> finished = new();
 
     public StepBar(params string[] steps)
     {
@@ -223,10 +227,11 @@ public sealed class StepBar : Control
         set { current = value; Invalidate(); }
     }
 
+    /// <summary>Marks a step finished even when it's the current one (the import, at the end).</summary>
     public void SetDone(int step, bool isDone)
     {
-        if (isDone) done.Add(step);
-        else done.Remove(step);
+        if (isDone) finished.Add(step);
+        else finished.Remove(step);
         Invalidate();
     }
 
@@ -238,23 +243,38 @@ public sealed class StepBar : Control
         var x = 0;
         for (var i = 0; i < steps.Length; i++)
         {
-            var isCurrent = i == current;
-            var isDone = done.Contains(i) && !isCurrent;
-            var color = isCurrent ? Theme.Navy : isDone ? Theme.Brand : Theme.Border;
-            var circle = new Rectangle(x, (Height - 30) / 2, 30, 30);
-            using (var b = new SolidBrush(isCurrent || isDone ? color : Color.White)) g.FillEllipse(b, circle);
-            using (var p = new Pen(color, 1.5f)) g.DrawEllipse(p, circle);
-            TextRenderer.DrawText(g, isDone ? "✓" : (i + 1).ToString(), Theme.Strong, circle, isCurrent || isDone ? Color.White : Theme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            var isCurrent = i == current && !finished.Contains(i);
+            var isDone = i < current || finished.Contains(i);
+            var circle = new Rectangle(x, 4, 30, 30);
+            if (isCurrent)
+            {
+                using var b = new SolidBrush(Theme.Navy);
+                g.FillEllipse(b, circle);
+            }
+            else
+            {
+                using var b = new SolidBrush(Color.White);
+                g.FillEllipse(b, circle);
+                using var p = new Pen(isDone ? Theme.Brand : Theme.Border, 1.5f);
+                g.DrawEllipse(p, circle);
+            }
+            TextRenderer.DrawText(g, isDone && !isCurrent ? "✓" : (i + 1).ToString(), Theme.Strong, circle,
+                isCurrent ? Color.White : isDone ? Theme.Brand : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             x += 38;
             var font = isCurrent ? Theme.Strong : Theme.Body;
             var size = TextRenderer.MeasureText(steps[i], font);
-            TextRenderer.DrawText(g, steps[i], font, new Point(x, (Height - size.Height) / 2), isCurrent ? Theme.Navy : isDone ? Theme.Brand : Theme.Muted);
+            var textTop = 4 + (30 - size.Height) / 2;
+            TextRenderer.DrawText(g, steps[i], font, new Point(x, textTop), isCurrent ? Theme.Navy : isDone ? Theme.Text : Theme.Muted);
+            if (isCurrent)
+            {
+                using var underline = new SolidBrush(Theme.BrandBright);
+                g.FillRectangle(underline, x, textTop + size.Height + 2, size.Width - 4, 3);
+            }
             x += size.Width + 14;
             if (i < steps.Length - 1)
             {
-                using var line = new Pen(Theme.Border, 1.5f);
-                g.DrawLine(line, x, Height / 2, x + 40, Height / 2);
+                using var line = new Pen(i < current ? Theme.Brand : Theme.Border, 1.5f);
+                g.DrawLine(line, x, 19, x + 40, 19);
                 x += 54;
             }
         }

@@ -276,8 +276,7 @@ public sealed class MainForm : Form
         // The progress box follows the read (page 3) and the import (page 4).
         if (page >= 2)
         {
-            var host = (FlowLayoutPanel)pages[page].Controls[0];
-            host.Controls.Add(progressBox);
+            pages[page].Controls.Add(progressBox);
         }
         UpdateNav();
     }
@@ -299,9 +298,6 @@ public sealed class MainForm : Form
             _ => false,
         };
         back.Enabled = !busy;
-        steps.SetDone(0, connected);
-        steps.SetDone(1, connected && !string.IsNullOrWhiteSpace(settings.CompanyData));
-        steps.SetDone(2, readDone);
     }
 
     private void GoNext()
@@ -595,8 +591,11 @@ public sealed class MainForm : Form
 
     // --- building blocks -------------------------------------------------------
 
-    /// <summary>A page: big title, a line of help, then its content (a top-down flow).</summary>
-    private static Panel Page(string title, string help)
+    /// <summary>
+    /// A page: big title, a line of help, then its content. The page is the flow itself, so
+    /// whatever the page adds goes below the help (not behind it).
+    /// </summary>
+    private static FlowLayoutPanel Page(string title, string help)
     {
         var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Dock = DockStyle.Fill, BackColor = Color.White };
         var t = Theme.Label(title, Theme.Title, Theme.Navy);
@@ -604,9 +603,7 @@ public sealed class MainForm : Form
         flow.Controls.Add(t);
         flow.Controls.Add(Theme.Label(help, Theme.Body, Theme.Muted, PageWidth - 40));
         flow.Controls[^1].Margin = new Padding(0, 0, 0, 22);
-        var page = new Panel { BackColor = Color.White };
-        page.Controls.Add(flow);
-        return page;
+        return flow;
     }
 
     private static FlowLayoutPanel Column(int width) => new()
