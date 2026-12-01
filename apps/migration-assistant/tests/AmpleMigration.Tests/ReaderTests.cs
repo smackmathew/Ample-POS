@@ -315,6 +315,38 @@ public class ReaderTests
         Assert.Contains("Restart QuickBooks POS", e.Message);
     }
 
+    private sealed class Collect<T> : IProgress<T>
+    {
+        public List<T> Items { get; } = new();
+        public void Report(T value) => Items.Add(value);
+    }
+
+    [Fact]
+    public void Reports_each_step_and_how_far_through_the_read_it_is()
+    {
+        var qb = Store();
+        var status = new Collect<ReadStatus>();
+        new QbposReader(qb, clock: () => new DateTime(2026, 12, 1)).Read(All, null, default, status);
+        var seen = status.Items;
+        Assert.Equal(new[] { "Reading items and stock", "Reading customers", "Reading vendors", "Reading sales history" }, seen.Select(s => s.Step).Distinct());
+        Assert.All(seen, s => Assert.Equal(4, s.Steps));
+        // The bar only moves forward, and ends full.
+        Assert.True(seen.Zip(seen.Skip(1)).All(p => p.Second.Fraction >= p.First.Fraction - 1e-9));
+        Assert.Equal(1.0, seen.Last().Fraction, 3);
+        Assert.Contains(seen, s => s.Detail.StartsWith("Week of 1 Mar 2024") && s.Detail.EndsWith("week 1 of 9"));
+        Assert.Contains(seen, s => s.Detail.StartsWith("Created in 2019"));
+    }
+
+    [Fact]
+    public void Says_when_it_reconnects()
+    {
+        var qb = Store();
+        var leaky = new LeakyQbpos(qb, 1000);
+        var status = new Collect<ReadStatus>();
+        new QbposReader(leaky, clock: () => new DateTime(2026, 12, 1)).Read(All with { Items = false, Customers = false, Vendors = false }, null, default, status);
+        Assert.Contains(status.Items, s => s.Detail.StartsWith("Reconnecting to QuickBooks POS"));
+    }
+
     [Fact]
     public void Refusals_and_empty_answers()
     {

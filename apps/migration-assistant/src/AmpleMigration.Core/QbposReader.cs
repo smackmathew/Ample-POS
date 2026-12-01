@@ -2,6 +2,12 @@ using System.Xml.Linq;
 
 namespace AmpleMigration;
 
+/// <summary>
+/// Where a read is, for the window: the step (one of <see cref="Steps"/>), what it's on now,
+/// and how far through the whole read it is (0 to 1).
+/// </summary>
+public sealed record ReadStatus(string Step, int StepNumber, int Steps, string Detail, double Fraction);
+
 /// <summary>What to read, and from when for sales.</summary>
 public sealed record ReadOptions(bool Items, bool Customers, bool Vendors, bool Sales, DateOnly SalesFrom, DateOnly SalesTo, string Version = QbposXml.DefaultVersion);
 
@@ -57,14 +63,44 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
     private readonly HashSet<string> fieldsRefused = new();
     private int splits;
     private int sessionRequests;
+    private IProgress<ReadStatus>? status;
+    private readonly List<string> steps = new();
+    private int stepIndex;
+    private string currentDetail = "";
+
+    /// <summary>Reports the step, what it's on, and how far through this step it is (0 to 1).</summary>
+    private void Status(string detail, double stepFraction)
+    {
+        currentDetail = detail;
+        CurrentStepFraction = stepFraction;
+        if (status is null || steps.Count == 0) return;
+        var overall = (stepIndex + Math.Clamp(stepFraction, 0, 1)) / steps.Count;
+        status.Report(new ReadStatus(steps[stepIndex], stepIndex + 1, steps.Count, detail, overall));
+    }
+
+    private double CurrentStepFraction { get; set; }
+
+    private void BeginStep(string name)
+    {
+        stepIndex = steps.IndexOf(name);
+        Status("Starting…", 0);
+    }
     private int failuresInARow;
 
-    public QbposData Read(ReadOptions options, IProgress<string>? progress = null, CancellationToken cancel = default)
+    public QbposData Read(ReadOptions options, IProgress<string>? progress = null, CancellationToken cancel = default, IProgress<ReadStatus>? status = null)
     {
+        this.status = status;
+        steps.Clear();
+        if (options.Items) steps.Add("Reading items and stock");
+        if (options.Customers || options.Sales) steps.Add("Reading customers");
+        if (options.Vendors || options.Items) steps.Add("Reading vendors");
+        if (options.Sales) steps.Add("Reading sales history");
         var data = new QbposData();
         if (options.Items)
         {
+            BeginStep("Reading items and stock");
             progress?.Report("Reading departments…");
+            Status("Departments", 0);
             data.Departments.AddRange(Query("DepartmentQuery", "DepartmentRet", options.Version).Select(QbposXml.ParseDepartment));
             cancel.ThrowIfCancellationRequested();
             progress?.Report("Reading items and stock…");
@@ -75,6 +111,7 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
         // Customers are needed to name the customer on past sales, too.
         if (options.Customers || options.Sales)
         {
+            BeginStep("Reading customers");
             progress?.Report("Reading customers…");
             data.Customers.AddRange(ReadList("CustomerQuery", "CustomerRet", CustomerFields, options.Version, "customers", progress, cancel).Select(QbposXml.ParseCustomer));
             progress?.Report($"Read {data.Customers.Count:N0} customers.");
@@ -83,11 +120,21 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
         // Vendors are needed to name each item's vendor, too.
         if (options.Vendors || options.Items)
         {
+            BeginStep("Reading vendors");
             progress?.Report("Reading vendors…");
             data.Vendors.AddRange(ReadList("VendorQuery", "VendorRet", VendorFields, options.Version, "vendors", progress, cancel).Select(QbposXml.ParseVendor));
             progress?.Report($"Read {data.Vendors.Count:N0} vendors.");
         }
-        if (options.Sales) ReadSales(data, options, progress, cancel);
+        if (options.Sales)
+        {
+            BeginStep("Reading sales history");
+            ReadSales(data, options, progress, cancel);
+        }
+        if (steps.Count > 0)
+        {
+            stepIndex = steps.Count - 1;
+            Status("Done", 1);
+        }
         return data;
     }
 
@@ -108,10 +155,12 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
 
         var end = (clock?.Invoke() ?? DateTime.Now).Date.AddDays(2);
         var first = true;
+        var years = end.Year - ListsFrom.Year + 1;
         for (var from = ListsFrom; from < end; from = from.AddYears(1))
         {
             cancel.ThrowIfCancellationRequested();
             var to = from.AddYears(1) < end ? from.AddYears(1) : end;
+            Status($"Created in {from.Year} · {records.Count:N0} {noun} so far", (double)(from.Year - ListsFrom.Year) / years);
             try
             {
                 ReadRange(query, ret, fields, version, from, to, Keep, cancel, 0);
@@ -121,6 +170,7 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
                 // This version doesn't take the date filter: read the list whole, as before.
                 diagnostics?.Note($"{query} creation-date filter was refused ({e.Message}); read the whole list instead.");
                 progress?.Report($"Reading all {noun} at once…");
+                Status($"All {noun} at once (this version can’t read them in pieces)", 0.5);
                 Keep(QueryWithFields(query, ret, fields, version, null));
                 return records;
             }
@@ -154,10 +204,13 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
     {
         sessionRequests = 0;
         if (connection is not IQbposReconnect reconnect) return;
+        var was = currentDetail;
+        Status($"Reconnecting to QuickBooks POS to free its memory… ({was})", CurrentStepFraction);
         try
         {
             reconnect.Reconnect();
             diagnostics?.Note("Started a new QuickBooks POS session.");
+            Status(was, CurrentStepFraction);
         }
         catch (QbposException e)
         {
@@ -210,11 +263,15 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
         FreshSession();
         var first = true;
         var reported = "";
+        var weeks = (options.SalesTo.DayNumber - options.SalesFrom.DayNumber) / SalesDaysPerPiece + 1;
+        var week = 0;
         for (var from = options.SalesFrom; from <= options.SalesTo; from = from.AddDays(SalesDaysPerPiece))
         {
             cancel.ThrowIfCancellationRequested();
             var to = from.AddDays(SalesDaysPerPiece - 1);
             if (to > options.SalesTo) to = options.SalesTo;
+            week++;
+            Status($"Week of {from:d MMM yyyy} · {data.SalesReceipts.Count:N0} receipts so far · week {week} of {weeks}", (double)(week - 1) / weeks);
             var month = $"{from:MMMM yyyy}";
             if (month != reported)
             {
@@ -230,6 +287,7 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
             {
                 // This version doesn't take the date filter: read every receipt once and keep the chosen dates.
                 progress?.Report("Reading all sales (this version doesn’t filter by date)…");
+                Status("All sales at once (this version can’t read them by date)", 0.5);
                 diagnostics?.Note("SalesReceiptQuery date filter was refused; read all receipts instead.");
                 foreach (var r in Query("SalesReceiptQuery", "SalesReceiptRet", options.Version).Select(QbposXml.ParseSalesReceipt))
                 {

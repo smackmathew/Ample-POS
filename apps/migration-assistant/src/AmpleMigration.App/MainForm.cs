@@ -45,6 +45,16 @@ public sealed class MainForm : Form
     private readonly Button import = new() { Text = "Import everything", AutoSize = true, Enabled = false };
     private readonly LinkLabel report = new() { Text = "Open the migration report in Ample POS", AutoSize = true, Visible = false };
 
+    // Progress: what it's doing now, how far through, and that it's still alive.
+    private readonly Label statusStep = new() { Text = "Ready.", AutoSize = true, Font = new Font("Segoe UI Semibold", 10.5f), ForeColor = Navy };
+    private readonly Label statusDetail = new() { Text = "", AutoSize = true, MaximumSize = new Size(700, 0), ForeColor = Color.Black };
+    private readonly ProgressBar bar = new() { Width = 700, Height = 18, Minimum = 0, Maximum = 1000, Style = ProgressBarStyle.Continuous };
+    private readonly Label statusTime = new() { Text = "", AutoSize = true, ForeColor = Color.DimGray };
+    private readonly System.Windows.Forms.Timer clock = new() { Interval = 1000 };
+    private DateTime startedAt;
+    private DateTime lastUpdateAt;
+    private bool busy;
+
     private readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Height = 110 };
     private readonly Button saveDiagnostics = new() { Text = "Save diagnostic file…", AutoSize = true };
     private readonly Button stop = new() { Text = "Stop", AutoSize = true, Enabled = false };
@@ -98,22 +108,26 @@ public sealed class MainForm : Form
             "“Send for preview” shows what will be added or updated; nothing is saved in Ample POS yet. You can also look at each preview, or undo an import, in Ample POS under Import & export.",
             resultsPanel,
             Row(preview, import, report)));
+        layout.Controls.Add(Step("Progress",
+            "What the Assistant is doing right now. Reading sales history can take a while on a busy store; the clock shows it’s still working.",
+            statusStep, statusDetail, bar, statusTime));
         layout.Controls.Add(Row(stop, saveDiagnostics));
         var logPanel = new Panel { Height = 120, Dock = DockStyle.Top };
         logPanel.Controls.Add(log);
         layout.Controls.Add(logPanel);
         Controls.Add(layout);
 
-        connectAmple.Click += async (_, _) => await Busy(ConnectAmple);
-        read.Click += async (_, _) => await Busy(ReadQbpos);
-        preview.Click += async (_, _) => await Busy(SendPreview);
-        import.Click += async (_, _) => await Busy(ImportAll);
+        connectAmple.Click += async (_, _) => await Busy(ConnectAmple, "Connecting to Ample POS");
+        read.Click += async (_, _) => await Busy(ReadQbpos, "Reading from QuickBooks POS");
+        preview.Click += async (_, _) => await Busy(SendPreview, "Sending for preview");
+        import.Click += async (_, _) => await Busy(ImportAll, "Importing into Ample POS");
+        clock.Tick += (_, _) => ShowTime();
         stop.Click += (_, _) => cancel?.Cancel();
         report.LinkClicked += (_, _) => Open($"{AmpleClient.NormalizeSite(site.Text)}/b/{settings.TenantId}/import/reconciliation");
         saveDiagnostics.Click += (_, _) => SaveDiagnostics();
         items.CheckedChanged += (_, _) => location.Enabled = items.Checked;
         sales.CheckedChanged += (_, _) => salesFrom.Enabled = sales.Checked;
-        Shown += async (_, _) => await Busy(Resume);
+        Shown += async (_, _) => await Busy(Resume, "Connecting to Ample POS");
     }
 
     // --- steps -----------------------------------------------------------------
@@ -163,11 +177,13 @@ public sealed class MainForm : Form
         var connectionString = QbposComConnection.ConnectionString(settings.Computer, settings.CompanyData, settings.Version);
         Log($"Connecting to QuickBooks POS ({connectionString})…");
         var progress = new Progress<string>(Log);
+        var status = new Progress<ReadStatus>(ShowStatus);
         var options = readOptions;
+        statusDetail.Text = $"{settings.CompanyData} on {settings.Computer}. The first connection can take half a minute.";
         data = await StaWorker.Run(() =>
         {
             using var qb = new QbposComConnection(connectionString);
-            return new QbposReader(qb, diagnostics).Read(options, progress, token);
+            return new QbposReader(qb, diagnostics).Read(options, progress, token, status);
         });
         var files = Migration.Files(data, options);
         results.Items.Clear();
@@ -238,10 +254,21 @@ public sealed class MainForm : Form
         return new AmpleClient(settings.Site, key);
     }
 
-    private async Task Busy(Func<CancellationToken, Task> work)
+    private async Task Busy(Func<CancellationToken, Task> work, string title)
     {
         cancel = new CancellationTokenSource();
         UseWaitCursor = true;
+        busy = true;
+        startedAt = lastUpdateAt = DateTime.Now;
+        statusStep.Text = title;
+        statusStep.ForeColor = Navy;
+        statusDetail.Text = "";
+        // Moving until there's a real measure of progress (reading QuickBooks POS reports one).
+        bar.Style = ProgressBarStyle.Marquee;
+        bar.MarqueeAnimationSpeed = 30;
+        ShowTime();
+        clock.Start();
+        var failed = false;
         foreach (var b in new[] { connectAmple, read, preview, import }) b.Tag = b.Enabled;
         foreach (var b in new[] { connectAmple, read, preview, import }) b.Enabled = false;
         stop.Enabled = true;
@@ -251,15 +278,18 @@ public sealed class MainForm : Form
         }
         catch (OperationCanceledException)
         {
+            failed = true;
             Log("Stopped.");
         }
         catch (Exception e) when (e is QbposException or AmpleException)
         {
+            failed = true;
             Log(e.Message);
             MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception e)
         {
+            failed = true;
             diagnostics.Note(e.ToString());
             Log($"Something went wrong: {e.Message}");
             MessageBox.Show(this, $"Something went wrong: {e.Message}\n\nSave a diagnostic file and send it to Ample POS support.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -270,8 +300,39 @@ public sealed class MainForm : Form
             connectAmple.Enabled = read.Enabled = true;
             stop.Enabled = false;
             UseWaitCursor = false;
+            busy = false;
+            clock.Stop();
+            bar.Style = ProgressBarStyle.Continuous;
+            bar.Value = failed ? bar.Value : bar.Maximum;
+            statusStep.Text = failed ? $"{title}: stopped" : $"{title}: done";
+            statusStep.ForeColor = failed ? Color.Firebrick : Green;
+            statusTime.Text = $"Took {Elapsed(DateTime.Now - startedAt)}.";
         }
     }
+
+    /// <summary>Where the read is: step, what it's on, and the bar for the whole read.</summary>
+    private void ShowStatus(ReadStatus s)
+    {
+        lastUpdateAt = DateTime.Now;
+        statusStep.Text = $"{s.Step} (step {s.StepNumber} of {s.Steps})";
+        statusDetail.Text = s.Detail;
+        if (bar.Style != ProgressBarStyle.Continuous) bar.Style = ProgressBarStyle.Continuous;
+        bar.Value = Math.Clamp((int)Math.Round(s.Fraction * bar.Maximum), 0, bar.Maximum);
+        ShowTime();
+    }
+
+    /// <summary>The clock: how long it's been running, and how long since the last news (QuickBooks POS answers some pieces slowly).</summary>
+    private void ShowTime()
+    {
+        if (!busy) return;
+        var now = DateTime.Now;
+        var quiet = now - lastUpdateAt;
+        statusTime.Text = quiet.TotalSeconds >= 10
+            ? $"Running {Elapsed(now - startedAt)} · still working on this piece ({Elapsed(quiet)})"
+            : $"Running {Elapsed(now - startedAt)}";
+    }
+
+    private static string Elapsed(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
 
     private void SaveDiagnostics()
     {
@@ -283,7 +344,16 @@ public sealed class MainForm : Form
         Log($"Saved {dialog.FileName}");
     }
 
-    private void Log(string line) => log.AppendText($"{DateTime.Now:HH:mm:ss}  {line}{Environment.NewLine}");
+    private void Log(string line)
+    {
+        log.AppendText($"{DateTime.Now:HH:mm:ss}  {line}{Environment.NewLine}");
+        // While sending or importing, the latest step is the status too.
+        if (busy && bar.Style == ProgressBarStyle.Marquee)
+        {
+            statusDetail.Text = line;
+            lastUpdateAt = DateTime.Now;
+        }
+    }
 
     private static void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
