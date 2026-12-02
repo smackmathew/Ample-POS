@@ -434,7 +434,7 @@ public sealed class MainForm : Form
         using var client = Ample();
         uploaded = await new Migration(client).PreviewAsync(Migration.Files(data, readOptions), (location.SelectedItem as Choice)?.Id, new Progress<string>(Log), token);
         ShowResults();
-        import.Enabled = uploaded.Any(u => u.Preview is not null);
+        import.Enabled = Migration.CanImport(uploaded);
         Log("Previews are ready. Check the numbers, then choose Import everything.");
         statusDetail.Text = import.Enabled
             ? "Previews are ready. Check the numbers, then choose the green Import everything."
@@ -493,9 +493,7 @@ public sealed class MainForm : Form
         cancel = new CancellationTokenSource();
         UseWaitCursor = true;
         busy = true;
-        var buttons = new Button[] { connectAmple, read, preview, import };
-        foreach (var b in buttons) b.Tag = b.Enabled;
-        foreach (var b in buttons) b.Enabled = false;
+        foreach (var b in new Button[] { connectAmple, read, preview, import }) b.Enabled = false;
         UpdateNav();
         startedAt = lastUpdateAt = DateTime.Now;
         // The progress box shows on the read and import pages.
@@ -535,8 +533,8 @@ public sealed class MainForm : Form
         }
         finally
         {
-            foreach (var b in buttons) b.Enabled = b.Tag is true;
-            connectAmple.Enabled = read.Enabled = true;
+            // Each button from what's ready now (not from before the work: the preview is what makes Import possible).
+            UpdateActions();
             busy = false;
             stop.Visible = false;
             UseWaitCursor = false;
@@ -548,6 +546,13 @@ public sealed class MainForm : Form
             statusTime.Text = $"Took {Elapsed(DateTime.Now - startedAt)}.";
             UpdateNav();
         }
+    }
+
+    private void UpdateActions()
+    {
+        connectAmple.Enabled = read.Enabled = true;
+        preview.Enabled = data is not null && readOptions is not null && Migration.Files(data, readOptions).Count > 0;
+        import.Enabled = Migration.CanImport(uploaded);
     }
 
     /// <summary>Where the read is: step, what it's on, and the bar for the whole read.</summary>

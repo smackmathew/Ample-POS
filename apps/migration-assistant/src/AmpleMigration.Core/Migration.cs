@@ -17,6 +17,9 @@ public sealed class UploadedFile(ImportFile file)
 /// </summary>
 public sealed class Migration(AmpleClient ample)
 {
+    /// <summary>True when something has a preview and hasn't been imported yet: what "Import everything" would import.</summary>
+    public static bool CanImport(IReadOnlyList<UploadedFile>? uploaded) => uploaded?.Any(u => u.Preview is not null && u.Result is null) == true;
+
     public static IReadOnlyList<ImportFile> Files(QbposData data, ReadOptions options)
     {
         var files = new List<ImportFile>();
