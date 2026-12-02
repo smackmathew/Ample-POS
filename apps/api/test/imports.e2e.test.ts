@@ -195,6 +195,28 @@ describe('importing from QuickBooks POS', () => {
     expect((await owner.get('/reports/sales?from=2024-03-01&to=2024-03-31').expect(200)).body.totals.salesCount).toBe(0);
   });
 
+  it('saves big files in groups, skipping only the rows that fail', async () => {
+    const { owner } = await shop();
+    // A card voided in Ample POS: importing a balance onto it fails.
+    const first = (await owner.post('/imports', { kind: 'gift_cards', source: 'qbpos', fileName: 'one.csv', csv: 'Gift Card #,Balance\nVOID00000001,5.00' }).expect(201)).body;
+    await owner.post(`/imports/${first.batch.id}/commit`).expect(200);
+    await owner.post(`/imports/${first.batch.id}/undo`).expect(200);
+
+    // 1,200 cards, more than two groups, with the voided one in the middle of the second.
+    const codes = Array.from({ length: 1200 }, (_, i) => (i === 700 ? 'VOID00000001' : `BULK${String(i).padStart(8, '0')}`));
+    const csv = ['Gift Card #,Balance', ...codes.map((c, i) => `${c},${(i % 50) + 1}.00`)].join('\n');
+    const pg = (await owner.post('/imports', { kind: 'gift_cards', source: 'qbpos', fileName: 'many.csv', csv }).expect(201)).body;
+    const result = (await owner.post(`/imports/${pg.batch.id}/commit`).expect(200)).body;
+    expect(result).toMatchObject({ created: 1199, updated: 0, failed: 1 });
+    expect(result.failures).toEqual([{ line: 702, error: 'This gift card was voided in Ample POS' }]);
+    const balance = async (code: string) => (await owner.get(`/gift-cards/balance?code=${code}`).expect(200)).body;
+    // Rows on both sides of the bad one, in the same group, were kept.
+    expect(await balance('BULK00000699')).toMatchObject({ balanceMinor: 5000, status: 'active' });
+    expect(await balance('BULK00000701')).toMatchObject({ balanceMinor: 200, status: 'active' });
+    expect(await balance('BULK00001199')).toMatchObject({ balanceMinor: 5000 });
+    expect(await balance('VOID00000001')).toMatchObject({ balanceMinor: 0, status: 'void' });
+  });
+
   it('imports an Excel workbook straight from QuickBooks POS, dates included', async () => {
     const { owner, store } = await shop();
     const xlsx = readFileSync(join(__dirname, 'fixtures/qbpos-items.xlsx')).toString('base64');

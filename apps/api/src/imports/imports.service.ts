@@ -11,6 +11,7 @@ import { GiftCardService } from '../gift-cards/gift-cards.service';
 import { LedgerService } from '../inventory/ledger.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 import { parseCsv } from './csv';
+import { inRowGroups } from './row-groups';
 import {
   autoMap,
   FIELDS,
@@ -293,13 +294,17 @@ export class ImportsService {
           const balance = await this.accounts.balance(item.entityId);
           // Store credit spent since the import can't be taken back below zero.
           if (account === 'store_credit' && balance.storeCreditMinor - delta < 0) kept++;
-          else if (delta !== 0) await this.accounts.adjust({ customerId: item.entityId, account, amountMinor: -delta, note: `Undo import of ${batch.fileName}` });
+          else if (delta !== 0)
+            await this.accounts.adjust({ customerId: item.entityId, account, amountMinor: -delta, note: `Undo import of ${batch.fileName}` });
           break;
         }
         case 'variant_price:updated': {
           const prior = (before.prices ?? {}) as Record<string, number>;
           const levels = (before.levels ?? []) as string[];
-          await this.itemDetails.setPrices(item.entityId, Object.fromEntries(levels.map((l) => [l, prior[l] ?? null])) as Partial<Record<PriceLevel, number | null>>);
+          await this.itemDetails.setPrices(
+            item.entityId,
+            Object.fromEntries(levels.map((l) => [l, prior[l] ?? null])) as Partial<Record<PriceLevel, number | null>>,
+          );
           break;
         }
         case 'supplier_product:created':
@@ -496,157 +501,160 @@ export class ImportsService {
     const purchasingOn = data.some((d) => d.vendor) ? await this.toolOn('purchasing') : false;
     const suppliers = purchasingOn ? await this.existingSuppliers(data.flatMap((d) => (d.vendor ? [{ name: d.vendor } as SupplierRow] : []))) : new Map();
 
+    const todo: (NormalizedRow<ProductRow> & { data: ProductRow })[] = [];
     for (const r of rows) {
       if (!r.data) continue;
-      const d = r.data;
-      const key = d.sku?.toLowerCase();
+      const key = r.data.sku?.toLowerCase();
       if (key && seenSku.has(key)) {
-        failures.push({ line: r.line, error: `SKU ${d.sku} appears more than once in the file` });
+        failures.push({ line: r.line, error: `SKU ${r.data.sku} appears more than once in the file` });
         counts.failed++;
         continue;
       }
       if (key) seenSku.add(key);
-      try {
-        const variantId = await tx.transaction(async (sp) => {
-          const found = (key && bySku.get(key)) || d.barcodes.map((b) => byBarcode.get(b)).find(Boolean);
-          const items: Omit<typeof schema.importBatchItems.$inferInsert, 'tenantId' | 'batchId'>[] = [];
-          let id: string;
-          if (found) {
-            const [pv] = await sp
-              .select({
-                name: schema.productVariants.name,
-                priceMinor: schema.productVariants.priceMinor,
-                costMinor: schema.productVariants.costMinor,
-                status: schema.productVariants.status,
-              })
-              .from(schema.productVariants)
-              .where(eq(schema.productVariants.id, found.id));
-            const [pp] = await sp
-              .select({ name: schema.products.name, category: schema.products.category, status: schema.products.status })
-              .from(schema.products)
-              .where(eq(schema.products.id, found.productId));
-            await sp
-              .update(schema.productVariants)
-              .set({
-                priceMinor: d.priceMinor,
-                ...(d.costMinor !== null ? { costMinor: d.costMinor } : {}),
-                ...(d.variant !== 'Default' ? { name: d.variant } : {}),
-                status: 'active',
-                version: sql`${schema.productVariants.version} + 1`,
-                updatedAt: new Date(),
-              })
-              .where(eq(schema.productVariants.id, found.id));
-            await sp
-              .update(schema.products)
-              .set({ ...(d.category ? { category: d.category } : {}), status: 'active', version: sql`${schema.products.version} + 1`, updatedAt: new Date() })
-              .where(eq(schema.products.id, found.productId));
-            items.push(
-              { entityType: 'variant', entityId: found.id, action: 'updated', before: pv ?? null },
-              { entityType: 'product', entityId: found.productId, action: 'updated', before: pp ?? null },
-            );
-            id = found.id;
-          } else {
-            const groupKey = d.variant !== 'Default' ? d.name.toLowerCase() : null;
-            let product = groupKey ? newProducts.get(groupKey) : undefined;
-            if (!product) {
-              const [created] = await sp.insert(schema.products).values({ tenantId, name: d.name, category: d.category }).returning({ id: schema.products.id });
-              product = { id: created!.id, variants: 0 };
-              if (groupKey) newProducts.set(groupKey, product);
-              items.push({ entityType: 'product', entityId: product.id, action: 'created', before: null });
-            }
-            const [variant] = await sp
-              .insert(schema.productVariants)
-              .values({
-                tenantId,
-                productId: product.id,
-                name: d.variant,
-                sku: d.sku,
-                priceMinor: d.priceMinor,
-                costMinor: d.costMinor,
-                position: product.variants++,
-              })
-              .returning({ id: schema.productVariants.id });
-            items.push({ entityType: 'variant', entityId: variant!.id, action: 'created', before: null });
-            id = variant!.id;
+      todo.push(r as NormalizedRow<ProductRow> & { data: ProductRow });
+    }
+    await inRowGroups(
+      tx,
+      todo,
+      async (r, sp) => {
+        const d = r.data;
+        const key = d.sku?.toLowerCase();
+        const found = (key && bySku.get(key)) || d.barcodes.map((b) => byBarcode.get(b)).find(Boolean);
+        const items: Omit<typeof schema.importBatchItems.$inferInsert, 'tenantId' | 'batchId'>[] = [];
+        let id: string;
+        if (found) {
+          const [pv] = await sp
+            .select({
+              name: schema.productVariants.name,
+              priceMinor: schema.productVariants.priceMinor,
+              costMinor: schema.productVariants.costMinor,
+              status: schema.productVariants.status,
+            })
+            .from(schema.productVariants)
+            .where(eq(schema.productVariants.id, found.id));
+          const [pp] = await sp
+            .select({ name: schema.products.name, category: schema.products.category, status: schema.products.status })
+            .from(schema.products)
+            .where(eq(schema.products.id, found.productId));
+          await sp
+            .update(schema.productVariants)
+            .set({
+              priceMinor: d.priceMinor,
+              ...(d.costMinor !== null ? { costMinor: d.costMinor } : {}),
+              ...(d.variant !== 'Default' ? { name: d.variant } : {}),
+              status: 'active',
+              version: sql`${schema.productVariants.version} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.productVariants.id, found.id));
+          await sp
+            .update(schema.products)
+            .set({ ...(d.category ? { category: d.category } : {}), status: 'active', version: sql`${schema.products.version} + 1`, updatedAt: new Date() })
+            .where(eq(schema.products.id, found.productId));
+          items.push(
+            { entityType: 'variant', entityId: found.id, action: 'updated', before: pv ?? null },
+            { entityType: 'product', entityId: found.productId, action: 'updated', before: pp ?? null },
+          );
+          id = found.id;
+        } else {
+          const groupKey = d.variant !== 'Default' ? d.name.toLowerCase() : null;
+          let product = groupKey ? newProducts.get(groupKey) : undefined;
+          if (!product) {
+            const [created] = await sp.insert(schema.products).values({ tenantId, name: d.name, category: d.category }).returning({ id: schema.products.id });
+            product = { id: created!.id, variants: 0 };
+            if (groupKey) newProducts.set(groupKey, product);
+            items.push({ entityType: 'product', entityId: product.id, action: 'created', before: null });
           }
-          for (const barcode of d.barcodes) {
-            const [added] = await sp
-              .insert(schema.variantBarcodes)
-              .values({ tenantId, variantId: id, barcode })
-              .onConflictDoNothing()
-              .returning({ barcode: schema.variantBarcodes.barcode });
-            if (added) items.push({ entityType: 'barcode', entityId: barcode, action: 'created', before: null });
+          const [variant] = await sp
+            .insert(schema.productVariants)
+            .values({
+              tenantId,
+              productId: product.id,
+              name: d.variant,
+              sku: d.sku,
+              priceMinor: d.priceMinor,
+              costMinor: d.costMinor,
+              position: product.variants++,
+            })
+            .returning({ id: schema.productVariants.id });
+          items.push({ entityType: 'variant', entityId: variant!.id, action: 'created', before: null });
+          id = variant!.id;
+        }
+        for (const barcode of d.barcodes) {
+          const [added] = await sp
+            .insert(schema.variantBarcodes)
+            .values({ tenantId, variantId: id, barcode })
+            .onConflictDoNothing()
+            .returning({ barcode: schema.variantBarcodes.barcode });
+          if (added) items.push({ entityType: 'barcode', entityId: barcode, action: 'created', before: null });
+        }
+        // Price levels 2-5, the vendor's part number and cost, and the reorder point.
+        const levels = Object.keys(d.levelPrices ?? {});
+        if (levels.length) {
+          const prior = await this.itemDetails.setPrices(id, d.levelPrices!);
+          items.push({ entityType: 'variant_price', entityId: id, action: 'updated', before: { prices: prior, levels } });
+        }
+        if (d.vendor && purchasingOn) {
+          let supplier = suppliers.get(d.vendor.toLowerCase());
+          if (!supplier) {
+            const [created] = await sp.insert(schema.suppliers).values({ tenantId, name: d.vendor }).returning();
+            supplier = created!;
+            suppliers.set(d.vendor.toLowerCase(), supplier);
+            items.push({ entityType: 'supplier', entityId: supplier.id, action: 'created', before: null });
+            counts.suppliersCreated++;
           }
-          // Price levels 2-5, the vendor's part number and cost, and the reorder point.
-          const levels = Object.keys(d.levelPrices ?? {});
-          if (levels.length) {
-            const prior = await this.itemDetails.setPrices(id, d.levelPrices!);
-            items.push({ entityType: 'variant_price', entityId: id, action: 'updated', before: { prices: prior, levels } });
-          }
-          if (d.vendor && purchasingOn) {
-            let supplier = suppliers.get(d.vendor.toLowerCase());
-            if (!supplier) {
-              const [created] = await sp.insert(schema.suppliers).values({ tenantId, name: d.vendor }).returning();
-              supplier = created!;
-              suppliers.set(d.vendor.toLowerCase(), supplier);
-              items.push({ entityType: 'supplier', entityId: supplier.id, action: 'created', before: null });
-              counts.suppliersCreated++;
-            }
-            const prior = await this.itemDetails.setSupplier(id, {
-              supplierId: supplier.id,
-              supplierSku: d.vendorSku ?? null,
-              costMinor: d.vendorCostMinor ?? d.costMinor,
-              isPrimary: true,
-            });
-            items.push({
-              entityType: 'supplier_product',
-              entityId: `${supplier.id}:${id}`,
-              action: prior ? 'updated' : 'created',
-              before: prior ? { supplierSku: prior.supplierSku, costMinor: prior.costMinor, isPrimary: prior.isPrimary } : null,
-            });
-          }
-          if (d.reorderPoint != null && batch.locationId) {
-            const prior = await this.itemDetails.setReorderPoint(batch.locationId, id, d.reorderPoint, d.reorderQuantity ?? null);
-            items.push({
-              entityType: 'reorder_point',
-              entityId: `${batch.locationId}:${id}`,
-              action: prior ? 'updated' : 'created',
-              before: prior ? { reorderPoint: prior.reorderPoint, reorderQuantity: prior.reorderQuantity } : null,
-            });
-          }
-          await sp.insert(schema.importBatchItems).values(items.map((i) => ({ ...i, tenantId, batchId: batch.id })));
-          return { id, created: !found };
-        });
-        if (variantId.created) counts.created++;
-        else counts.updated++;
-        if (d.onHand !== null && batch.locationId) stock.push({ variantId: variantId.id, onHand: d.onHand });
-      } catch (err) {
+          const prior = await this.itemDetails.setSupplier(id, {
+            supplierId: supplier.id,
+            supplierSku: d.vendorSku ?? null,
+            costMinor: d.vendorCostMinor ?? d.costMinor,
+            isPrimary: true,
+          });
+          items.push({
+            entityType: 'supplier_product',
+            entityId: `${supplier.id}:${id}`,
+            action: prior ? 'updated' : 'created',
+            before: prior ? { supplierSku: prior.supplierSku, costMinor: prior.costMinor, isPrimary: prior.isPrimary } : null,
+          });
+        }
+        if (d.reorderPoint != null && batch.locationId) {
+          const prior = await this.itemDetails.setReorderPoint(batch.locationId, id, d.reorderPoint, d.reorderQuantity ?? null);
+          items.push({
+            entityType: 'reorder_point',
+            entityId: `${batch.locationId}:${id}`,
+            action: prior ? 'updated' : 'created',
+            before: prior ? { reorderPoint: prior.reorderPoint, reorderQuantity: prior.reorderQuantity } : null,
+          });
+        }
+        await sp.insert(schema.importBatchItems).values(items.map((i) => ({ ...i, tenantId, batchId: batch.id })));
+        if (found) counts.updated++;
+        else counts.created++;
+        if (d.onHand !== null && batch.locationId) stock.push({ variantId: id, onHand: d.onHand });
+      },
+      (r, err) => {
         counts.failed++;
         failures.push({ line: r.line, error: friendly(err) });
-      }
-    }
+      },
+      { counts: [counts], maps: [newProducts, suppliers], arrays: [stock] },
+    );
 
     let operationId: string | undefined;
     if (stock.length && batch.locationId) {
       await this.requireTool('inventory');
-      const tracked = await tx
-        .select({ id: schema.productVariants.id })
-        .from(schema.productVariants)
-        .where(
-          and(
-            inArray(
-              schema.productVariants.id,
-              stock.map((s) => s.variantId),
-            ),
-            eq(schema.productVariants.trackInventory, true),
-          ),
-        );
-      const trackedIds = new Set(tracked.map((t) => t.id));
-      const current = await tx
-        .select({ variantId: schema.stockLevels.variantId, onHand: schema.stockLevels.onHand })
-        .from(schema.stockLevels)
-        .where(and(eq(schema.stockLevels.locationId, batch.locationId), inArray(schema.stockLevels.variantId, [...trackedIds])));
-      const onHand = new Map(current.map((c) => [c.variantId, c.onHand]));
+      const trackedIds = new Set<string>();
+      const onHand = new Map<string, number>();
+      for (let i = 0; i < stock.length; i += 1000) {
+        const ids = stock.slice(i, i + 1000).map((s) => s.variantId);
+        const tracked = await tx
+          .select({ id: schema.productVariants.id })
+          .from(schema.productVariants)
+          .where(and(inArray(schema.productVariants.id, ids), eq(schema.productVariants.trackInventory, true)));
+        for (const t of tracked) trackedIds.add(t.id);
+        const current = await tx
+          .select({ variantId: schema.stockLevels.variantId, onHand: schema.stockLevels.onHand })
+          .from(schema.stockLevels)
+          .where(and(eq(schema.stockLevels.locationId, batch.locationId), inArray(schema.stockLevels.variantId, ids)));
+        for (const c of current) onHand.set(c.variantId, c.onHand);
+      }
       const lines = stock
         .filter((s) => trackedIds.has(s.variantId))
         .map((s) => ({
@@ -677,83 +685,84 @@ export class ImportsService {
     const existing = await this.existingCustomers(rows.flatMap((r) => (r.data ? [r.data] : [])));
     const failures = rows.filter((r) => !r.data).map((r) => ({ line: r.line, error: r.errors.join('; ') }));
     const counts = { created: 0, updated: 0, failed: failures.length };
-    for (const r of rows) {
-      if (!r.data) continue;
-      const d = r.data;
-      try {
-        await tx.transaction(async (sp) => {
-          const found = (d.email && existing.byEmail.get(d.email)) || (d.phone && existing.byPhone.get(d.phone)) || null;
-          // Price level, discount and account limit, where the file gives them.
-          const pricing = {
-            ...(d.priceLevel != null ? { priceLevel: d.priceLevel } : {}),
-            ...(d.discountBps != null ? { discountBps: d.discountBps } : {}),
-            ...(d.accountLimitMinor != null ? { chargeLimitMinor: d.accountLimitMinor } : {}),
+    await inRowGroups(
+      tx,
+      rows.filter((r) => r.data),
+      async (r, sp) => {
+        const d = r.data!;
+        const found = (d.email && existing.byEmail.get(d.email)) || (d.phone && existing.byPhone.get(d.phone)) || null;
+        // Price level, discount and account limit, where the file gives them.
+        const pricing = {
+          ...(d.priceLevel != null ? { priceLevel: d.priceLevel } : {}),
+          ...(d.discountBps != null ? { discountBps: d.discountBps } : {}),
+          ...(d.accountLimitMinor != null ? { chargeLimitMinor: d.accountLimitMinor } : {}),
+        };
+        let customerId: string;
+        if (found) {
+          const before = {
+            name: found.name,
+            email: found.email,
+            phone: found.phone,
+            note: found.note,
+            priceLevel: found.priceLevel,
+            discountBps: found.discountBps,
+            chargeLimitMinor: found.chargeLimitMinor,
           };
-          let customerId: string;
-          if (found) {
-            const before = {
-              name: found.name,
-              email: found.email,
-              phone: found.phone,
-              note: found.note,
-              priceLevel: found.priceLevel,
-              discountBps: found.discountBps,
-              chargeLimitMinor: found.chargeLimitMinor,
-            };
-            await sp
-              .update(schema.customers)
-              .set({
-                name: d.name,
-                ...(d.email ? { email: d.email } : {}),
-                ...(d.phone ? { phone: d.phone } : {}),
-                ...(d.note ? { note: d.note } : {}),
-                ...pricing,
-                updatedAt: new Date(),
-              })
-              .where(eq(schema.customers.id, found.id));
-            await sp
-              .insert(schema.importBatchItems)
-              .values({ tenantId, batchId: batch.id, entityType: 'customer', entityId: found.id, action: 'updated', before });
-            customerId = found.id;
-            counts.updated++;
-          } else {
-            const [c] = await sp
-              .insert(schema.customers)
-              .values({ tenantId, name: d.name, email: d.email, phone: d.phone, note: d.note, ...pricing, createdBy: currentUserId() })
-              .returning();
-            await sp
-              .insert(schema.importBatchItems)
-              .values({ tenantId, batchId: batch.id, entityType: 'customer', entityId: c!.id, action: 'created', before: null });
-            // Later rows in the file with the same email or phone update this one.
-            if (c!.email) existing.byEmail.set(c!.email, c!);
-            if (c!.phone) existing.byPhone.set(c!.phone, c!);
-            customerId = c!.id;
-            counts.created++;
-          }
-          // Balances are set to the file's: the difference goes on the account's history, so undo can take it back.
-          const balances = await this.accounts.balance(customerId);
-          const note = `Imported from ${SOURCE_NAME[batch.source]}: ${batch.fileName}`;
-          for (const [account, target, current] of [
-            ['store_credit', d.storeCreditMinor, balances.storeCreditMinor],
-            ['charge', d.accountBalanceMinor, balances.chargeMinor],
-          ] as const) {
-            if (target == null || target === current) continue;
-            await this.accounts.adjust({ customerId, account, amountMinor: target - current, note });
-            await sp.insert(schema.importBatchItems).values({
-              tenantId,
-              batchId: batch.id,
-              entityType: 'customer_account',
-              entityId: customerId,
-              action: 'updated',
-              before: { account, deltaMinor: target - current },
-            });
-          }
-        });
-      } catch (err) {
+          await sp
+            .update(schema.customers)
+            .set({
+              name: d.name,
+              ...(d.email ? { email: d.email } : {}),
+              ...(d.phone ? { phone: d.phone } : {}),
+              ...(d.note ? { note: d.note } : {}),
+              ...pricing,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.customers.id, found.id));
+          await sp
+            .insert(schema.importBatchItems)
+            .values({ tenantId, batchId: batch.id, entityType: 'customer', entityId: found.id, action: 'updated', before });
+          customerId = found.id;
+          counts.updated++;
+        } else {
+          const [c] = await sp
+            .insert(schema.customers)
+            .values({ tenantId, name: d.name, email: d.email, phone: d.phone, note: d.note, ...pricing, createdBy: currentUserId() })
+            .returning();
+          await sp
+            .insert(schema.importBatchItems)
+            .values({ tenantId, batchId: batch.id, entityType: 'customer', entityId: c!.id, action: 'created', before: null });
+          // Later rows in the file with the same email or phone update this one.
+          if (c!.email) existing.byEmail.set(c!.email, c!);
+          if (c!.phone) existing.byPhone.set(c!.phone, c!);
+          customerId = c!.id;
+          counts.created++;
+        }
+        // Balances are set to the file's: the difference goes on the account's history, so undo can take it back.
+        const balances = await this.accounts.balance(customerId);
+        const note = `Imported from ${SOURCE_NAME[batch.source]}: ${batch.fileName}`;
+        for (const [account, target, current] of [
+          ['store_credit', d.storeCreditMinor, balances.storeCreditMinor],
+          ['charge', d.accountBalanceMinor, balances.chargeMinor],
+        ] as const) {
+          if (target == null || target === current) continue;
+          await this.accounts.adjust({ customerId, account, amountMinor: target - current, note });
+          await sp.insert(schema.importBatchItems).values({
+            tenantId,
+            batchId: batch.id,
+            entityType: 'customer_account',
+            entityId: customerId,
+            action: 'updated',
+            before: { account, deltaMinor: target - current },
+          });
+        }
+      },
+      (r, err) => {
         counts.failed++;
         failures.push({ line: r.line, error: friendly(err) });
-      }
-    }
+      },
+      { counts: [counts], maps: [existing.byEmail, existing.byPhone] },
+    );
     return { counts, failures };
   }
 
@@ -763,45 +772,46 @@ export class ImportsService {
     const existing = await this.existingSuppliers(rows.flatMap((r) => (r.data ? [r.data] : [])));
     const failures = rows.filter((r) => !r.data).map((r) => ({ line: r.line, error: r.errors.join('; ') }));
     const counts = { created: 0, updated: 0, failed: failures.length };
-    for (const r of rows) {
-      if (!r.data) continue;
-      const d = r.data;
-      try {
-        await tx.transaction(async (sp) => {
-          const found = existing.get(d.name.toLowerCase());
-          if (found) {
-            const before = { name: found.name, contactName: found.contactName, email: found.email, phone: found.phone, notes: found.notes };
-            await sp
-              .update(schema.suppliers)
-              .set({
-                ...(d.contactName ? { contactName: d.contactName } : {}),
-                ...(d.email ? { email: d.email } : {}),
-                ...(d.phone ? { phone: d.phone } : {}),
-                ...(d.notes ? { notes: d.notes } : {}),
-                updatedAt: new Date(),
-              })
-              .where(eq(schema.suppliers.id, found.id));
-            await sp
-              .insert(schema.importBatchItems)
-              .values({ tenantId, batchId: batch.id, entityType: 'supplier', entityId: found.id, action: 'updated', before });
-            counts.updated++;
-          } else {
-            const [s] = await sp
-              .insert(schema.suppliers)
-              .values({ tenantId, ...d })
-              .returning();
-            await sp
-              .insert(schema.importBatchItems)
-              .values({ tenantId, batchId: batch.id, entityType: 'supplier', entityId: s!.id, action: 'created', before: null });
-            existing.set(s!.name.toLowerCase(), s!);
-            counts.created++;
-          }
-        });
-      } catch (err) {
+    await inRowGroups(
+      tx,
+      rows.filter((r) => r.data),
+      async (r, sp) => {
+        const d = r.data!;
+        const found = existing.get(d.name.toLowerCase());
+        if (found) {
+          const before = { name: found.name, contactName: found.contactName, email: found.email, phone: found.phone, notes: found.notes };
+          await sp
+            .update(schema.suppliers)
+            .set({
+              ...(d.contactName ? { contactName: d.contactName } : {}),
+              ...(d.email ? { email: d.email } : {}),
+              ...(d.phone ? { phone: d.phone } : {}),
+              ...(d.notes ? { notes: d.notes } : {}),
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.suppliers.id, found.id));
+          await sp
+            .insert(schema.importBatchItems)
+            .values({ tenantId, batchId: batch.id, entityType: 'supplier', entityId: found.id, action: 'updated', before });
+          counts.updated++;
+        } else {
+          const [s] = await sp
+            .insert(schema.suppliers)
+            .values({ tenantId, ...d })
+            .returning();
+          await sp
+            .insert(schema.importBatchItems)
+            .values({ tenantId, batchId: batch.id, entityType: 'supplier', entityId: s!.id, action: 'created', before: null });
+          existing.set(s!.name.toLowerCase(), s!);
+          counts.created++;
+        }
+      },
+      (r, err) => {
         counts.failed++;
         failures.push({ line: r.line, error: friendly(err) });
-      }
-    }
+      },
+      { counts: [counts], maps: [existing] },
+    );
     return { counts, failures };
   }
 
@@ -845,45 +855,51 @@ export class ImportsService {
     const counts = { created: 0, updated: 0, failed: failures.length };
     const note = `Imported from ${SOURCE_NAME[batch.source]}: ${batch.fileName}`;
     const seen = new Set<string>();
+    const todo: (NormalizedRow<GiftCardRow> & { data: GiftCardRow })[] = [];
     for (const r of rows) {
       if (!r.data) continue;
-      const d = r.data;
-      if (seen.has(d.code)) {
+      if (seen.has(r.data.code)) {
         counts.failed++;
         failures.push({ line: r.line, error: 'This card appears more than once in the file' });
         continue;
       }
-      seen.add(d.code);
-      try {
-        await this.db.tx.transaction(async (sp) => {
-          const card = cards.get(d.code);
-          if (card?.status === 'void') throw new Error('This gift card was voided in Ample POS');
-          if (card) {
-            const delta = d.balanceMinor - (await this.giftCards.balance(card.id));
-            await this.giftCards.record({ giftCardId: card.id, kind: 'adjust', amountMinor: delta, note });
-            await sp
-              .insert(schema.importBatchItems)
-              .values({ tenantId, batchId: batch.id, entityType: 'gift_card', entityId: card.id, action: 'updated', before: { deltaMinor: delta } });
-            counts.updated++;
-          } else {
-            const [created] = await sp.insert(schema.giftCards).values({ tenantId, code: d.code }).returning();
-            await this.giftCards.record({ giftCardId: created!.id, kind: 'load', amountMinor: d.balanceMinor, note });
-            await sp.insert(schema.importBatchItems).values({
-              tenantId,
-              batchId: batch.id,
-              entityType: 'gift_card',
-              entityId: created!.id,
-              action: 'created',
-              before: { amountMinor: d.balanceMinor },
-            });
-            counts.created++;
-          }
-        });
-      } catch (err) {
+      seen.add(r.data.code);
+      todo.push(r as NormalizedRow<GiftCardRow> & { data: GiftCardRow });
+    }
+    await inRowGroups(
+      this.db.tx,
+      todo,
+      async (r, sp) => {
+        const d = r.data;
+        const card = cards.get(d.code);
+        if (card?.status === 'void') throw new Error('This gift card was voided in Ample POS');
+        if (card) {
+          const delta = d.balanceMinor - (await this.giftCards.balance(card.id));
+          await this.giftCards.record({ giftCardId: card.id, kind: 'adjust', amountMinor: delta, note });
+          await sp
+            .insert(schema.importBatchItems)
+            .values({ tenantId, batchId: batch.id, entityType: 'gift_card', entityId: card.id, action: 'updated', before: { deltaMinor: delta } });
+          counts.updated++;
+        } else {
+          const [created] = await sp.insert(schema.giftCards).values({ tenantId, code: d.code }).returning();
+          await this.giftCards.record({ giftCardId: created!.id, kind: 'load', amountMinor: d.balanceMinor, note });
+          await sp.insert(schema.importBatchItems).values({
+            tenantId,
+            batchId: batch.id,
+            entityType: 'gift_card',
+            entityId: created!.id,
+            action: 'created',
+            before: { amountMinor: d.balanceMinor },
+          });
+          counts.created++;
+        }
+      },
+      (r, err) => {
         counts.failed++;
         failures.push({ line: r.line, error: friendly(err) });
-      }
-    }
+      },
+      { counts: [counts] },
+    );
     return { counts, failures };
   }
 
