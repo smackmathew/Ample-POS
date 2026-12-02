@@ -562,7 +562,6 @@ export class ImportsService {
           if (!product) {
             const [created] = await sp.insert(schema.products).values({ tenantId, name: d.name, category: d.category }).returning({ id: schema.products.id });
             product = { id: created!.id, variants: 0 };
-            if (groupKey) newProducts.set(groupKey, product);
             items.push({ entityType: 'product', entityId: product.id, action: 'created', before: null });
           }
           const [variant] = await sp
@@ -574,9 +573,11 @@ export class ImportsService {
               sku: d.sku,
               priceMinor: d.priceMinor,
               costMinor: d.costMinor,
-              position: product.variants++,
+              position: product.variants,
             })
             .returning({ id: schema.productVariants.id });
+          // A new entry rather than a change to the old one, so a group that rolls back puts the count back too.
+          if (groupKey) newProducts.set(groupKey, { id: product.id, variants: product.variants + 1 });
           items.push({ entityType: 'variant', entityId: variant!.id, action: 'created', before: null });
           id = variant!.id;
         }
