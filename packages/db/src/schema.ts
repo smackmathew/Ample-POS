@@ -915,7 +915,7 @@ export const importBatches = pgTable('import_batches', {
   source: text('source', { enum: IMPORT_SOURCES }).notNull(),
   fileName: text('file_name').notNull(),
   locationId: uuid('location_id'),
-  status: text('status', { enum: ['preview', 'committed', 'undone'] })
+  status: text('status', { enum: ['preview', 'running', 'committed', 'undone'] })
     .notNull()
     .default('preview'),
   headers: text('headers').array().notNull(),
@@ -927,6 +927,10 @@ export const importBatches = pgTable('import_batches', {
   createdAt: createdAt(),
   committedAt: timestamp('committed_at', { withTimezone: true }),
   undoneAt: timestamp('undone_at', { withTimezone: true }),
+  // A run in the background: when it started, why it last failed, and the rows it couldn't import.
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  error: text('error'),
+  failures: jsonb('failures').$type<{ line: number; error: string }[] | null>(),
 });
 
 export const importBatchItems = pgTable('import_batch_items', {

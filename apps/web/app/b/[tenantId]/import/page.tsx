@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { api } from '@/lib/api';
 import { formatDateTime, homeTimeZone } from '@/lib/time';
 import type { CurrentTenant, Location } from '@/lib/types';
@@ -12,7 +13,8 @@ interface BatchRow {
   kind: keyof typeof KIND;
   source: 'qbpos' | 'ample' | 'other';
   fileName: string;
-  status: 'preview' | 'committed' | 'undone';
+  status: 'preview' | 'running' | 'committed' | 'undone';
+  error: string | null;
   stats: { created?: number; updated?: number; failed?: number; stockSet?: number; receipts?: number };
   createdAt: string;
   committedAt: string | null;
@@ -53,6 +55,7 @@ function readAssistantVersion(): string | null {
 const SOURCE = { qbpos: 'QuickBooks POS', ample: 'Ample POS export', other: 'Other system' } as const;
 const STATUS = {
   preview: ['Not imported', 'bg-stone-100 text-stone-600'],
+  running: ['Importing…', 'bg-sky-50 text-sky-800'],
   committed: ['Imported', 'bg-brand-soft text-brand'],
   undone: ['Undone', 'bg-amber-50 text-amber-800'],
 } as const;
@@ -68,6 +71,8 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
   const on = new Set(current.enabledModules);
   const zone = homeTimeZone(locations);
   const finished = batches.find((b) => b.id === done && b.status === 'committed');
+  const running = batches.filter((b) => b.status === 'running');
+  const stopped = batches.find((b) => b.id === done && b.status === 'preview' && b.error);
   const hasAssistant = existsSync(join(process.cwd(), 'public/downloads', ASSISTANT_FILE));
   const assistantVersion = hasAssistant ? readAssistantVersion() : null;
 
@@ -80,6 +85,30 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
           from Excel or CSV files. You’ll see exactly what will change before anything is saved, and you can undo an import afterwards.
         </p>
       </header>
+
+      {running.length > 0 && (
+        <div className="rounded-xl border border-sky-200 bg-sky-50 px-5 py-4 text-sm">
+          <AutoRefresh />
+          {running.map((b) => (
+            <p key={b.id} className="font-medium text-sky-900">
+              Importing {b.fileName}…
+            </p>
+          ))}
+          <p className="mt-1 text-stone-700">A big file can take a few minutes. This page updates by itself; you can leave it and come back.</p>
+        </div>
+      )}
+
+      {stopped && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm">
+          <p className="font-medium text-red-800">{stopped.fileName} wasn’t imported</p>
+          <p className="mt-1 text-stone-700">
+            {stopped.error} Nothing from it was saved.{' '}
+            <Link href={`/b/${tenantId}/import/${stopped.id}`} className="font-medium underline">
+              Open it to try again
+            </Link>
+          </p>
+        </div>
+      )}
 
       {finished && (
         <div className="rounded-xl border border-teal-200 bg-brand-soft px-5 py-4 text-sm">

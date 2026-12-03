@@ -77,10 +77,18 @@ export class ImportsController {
     return this.imports.remap(id, body.mapping, body.locationId);
   }
 
+  /** 200 with what the import did, or 202 while a big one is still running: check `imports/:id/status`. */
   @Post('imports/:id/commit')
   @HttpCode(200)
-  commit(@Param('id', ParseUUIDPipe) id: string) {
-    return this.imports.commit(id);
+  async commit(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+    const result = await this.imports.commit(id);
+    if ('status' in result && result.status === 'running') res.status(202);
+    return result;
+  }
+
+  @Get('imports/:id/status')
+  status(@Param('id', ParseUUIDPipe) id: string) {
+    return this.imports.status(id);
   }
 
   @Post('imports/:id/undo')

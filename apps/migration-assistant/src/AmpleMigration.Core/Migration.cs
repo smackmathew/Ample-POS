@@ -53,6 +53,8 @@ public sealed class Migration(AmpleClient ample)
         return uploaded;
     }
 
+    private static string Elapsed(TimeSpan t) => t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{(int)t.TotalSeconds} s";
+
     public async Task CommitAsync(IEnumerable<UploadedFile> files, IProgress<string>? progress = null, CancellationToken cancel = default)
     {
         foreach (var u in files.Where(f => f.Preview is not null && f.Result is null))
@@ -61,7 +63,10 @@ public sealed class Migration(AmpleClient ample)
             progress?.Report($"Importing {u.File.Name}…");
             try
             {
-                u.Result = await ample.CommitAsync(u.Preview!.BatchId, cancel);
+                // A big file runs on Ample POS for a few minutes; say it's still going.
+                var name = u.File.Name;
+                var running = new Progress<TimeSpan>(t => progress?.Report($"Importing {name}… still working ({Elapsed(t)}). Big files take a few minutes."));
+                u.Result = await ample.CommitAsync(u.Preview!.BatchId, running, cancel);
             }
             catch (AmpleException e)
             {
