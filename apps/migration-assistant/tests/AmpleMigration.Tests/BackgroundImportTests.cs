@@ -17,11 +17,14 @@ public class BackgroundImportTests
         {
             Asked.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
             var (status, body) = queue.Dequeue();
+            // A check that never gets an answer: it waits until it is called off.
+            if (body == "no answer") return Task.Delay(Timeout.Infinite, cancel).ContinueWith(_ => new HttpResponseMessage(status), TaskContinuationOptions.OnlyOnRanToCompletion);
             return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
         }
     }
 
-    private static AmpleClient Client(Answers answers) => new("https://amplepos.net", "key", answers) { CheckEvery = TimeSpan.FromMilliseconds(1) };
+    private static AmpleClient Client(Answers answers) =>
+        new("https://amplepos.net", "key", answers) { CheckEvery = TimeSpan.FromMilliseconds(1), CheckWait = TimeSpan.FromMilliseconds(50) };
 
     [Fact]
     public async Task A_small_import_answers_straight_away()
@@ -43,6 +46,28 @@ public class BackgroundImportTests
         using var client = Client(answers);
         Assert.Equal(new CommitResult(20000, 0, 2), await client.CommitAsync("b1"));
         Assert.Equal(new[] { "POST /api/imports/b1/commit", "GET /api/imports/b1/status", "GET /api/imports/b1/status", "GET /api/imports/b1/status" }, answers.Asked);
+    }
+
+    [Fact]
+    public async Task A_check_that_gets_no_answer_is_tried_again_not_taken_as_stop()
+    {
+        var answers = new Answers(
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""),
+            (HttpStatusCode.OK, "no answer"),
+            (HttpStatusCode.OK, "no answer"),
+            (HttpStatusCode.OK, """{"status":"committed","result":{"created":20000,"updated":0,"failed":0,"failures":[]}}"""));
+        using var client = Client(answers);
+        Assert.Equal(new CommitResult(20000, 0, 0), await client.CommitAsync("b1"));
+        Assert.Equal(4, answers.Asked.Count);
+    }
+
+    [Fact]
+    public async Task Stop_still_stops_while_waiting_on_a_check()
+    {
+        var answers = new Answers((HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""), (HttpStatusCode.OK, "no answer"));
+        using var client = new AmpleClient("https://amplepos.net", "key", answers) { CheckEvery = TimeSpan.FromMilliseconds(1), CheckWait = TimeSpan.FromMinutes(5) };
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CommitAsync("b1", null, stop.Token));
     }
 
     [Fact]

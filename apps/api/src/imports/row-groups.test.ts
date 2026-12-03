@@ -61,4 +61,39 @@ describe('inRowGroups', () => {
     expect(byName.get('row-5')).toBe(5);
     expect(byName.get('before')).toBe(1);
   });
+
+  it('saves a group in one go, and when that fails saves it row by row to find the bad row', async () => {
+    const tx = fakeTx();
+    const counts = { created: 0, failed: 0 };
+    const together: number[][] = [];
+    const oneByOne: number[] = [];
+    const failed: number[] = [];
+    await inRowGroups(
+      tx as unknown as Transaction,
+      Array.from({ length: 10 }, (_, i) => i),
+      async (row) => {
+        if (row === 6) throw new Error('bad row');
+        counts.created++;
+        oneByOne.push(row);
+      },
+      (row) => {
+        counts.failed++;
+        failed.push(row);
+      },
+      { counts: [counts], arrays: [oneByOne] },
+      5,
+      async (rows) => {
+        together.push(rows);
+        counts.created += rows.length;
+        if (rows.includes(6)) throw new Error('the database turned the group down');
+      },
+    );
+    expect(together).toEqual([
+      [0, 1, 2, 3, 4],
+      [5, 6, 7, 8, 9],
+    ]);
+    expect(oneByOne).toEqual([5, 7, 8, 9]);
+    expect(failed).toEqual([6]);
+    expect(counts).toEqual({ created: 9, failed: 1 });
+  });
 });
