@@ -198,7 +198,9 @@ describe('importing from QuickBooks POS', () => {
   it('saves big files in groups, skipping only the rows that fail', async () => {
     const { owner } = await shop();
     // A card voided in Ample POS: importing a balance onto it fails.
-    const first = (await owner.post('/imports', { kind: 'gift_cards', source: 'qbpos', fileName: 'one.csv', csv: 'Gift Card #,Balance\nVOID00000001,5.00' }).expect(201)).body;
+    const first = (
+      await owner.post('/imports', { kind: 'gift_cards', source: 'qbpos', fileName: 'one.csv', csv: 'Gift Card #,Balance\nVOID00000001,5.00' }).expect(201)
+    ).body;
     await owner.post(`/imports/${first.batch.id}/commit`).expect(200);
     await owner.post(`/imports/${first.batch.id}/undo`).expect(200);
 
@@ -215,6 +217,43 @@ describe('importing from QuickBooks POS', () => {
     expect(await balance('BULK00000701')).toMatchObject({ balanceMinor: 200, status: 'active' });
     expect(await balance('BULK00001199')).toMatchObject({ balanceMinor: 5000 });
     expect(await balance('VOID00000001')).toMatchObject({ balanceMinor: 0, status: 'void' });
+  });
+
+  it('runs an import in the background when it takes longer than the request waits', async () => {
+    const owner = await Client.signIn(app);
+    await owner.createBusiness();
+    for (const m of ['catalog', 'inventory']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
+    const store = (await owner.post('/locations', { name: 'Main', timezone: 'UTC' }).expect(201)).body;
+    const until = async (id: string, status: string) => {
+      for (let i = 0; i < 100; i++) {
+        const s = (await owner.get(`/imports/${id}/status`).expect(200)).body;
+        if (s.status === status) return s;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`import ${id} never reached ${status}`);
+    };
+    process.env.IMPORT_COMMIT_WAIT_MS = '0';
+    try {
+      // Stock can't be set with Inventory off: the run fails and the import goes back to preview, with why.
+      const preview = (
+        await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: QB_ITEMS, locationId: store.id }).expect(201)
+      ).body;
+      await owner.put('/modules/inventory', { enabled: false }).expect(200);
+      expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(202)).body).toEqual({ status: 'running', id: preview.batch.id });
+      const failed = await until(preview.batch.id, 'preview');
+      expect(failed.error).toMatch(/inventory/i);
+      expect((await owner.get('/catalog/lookup?code=1001').expect(404)).status).toBe(404);
+
+      // Run again with Inventory on: it finishes in the background, and the result is kept.
+      await owner.put('/modules/inventory', { enabled: true }).expect(200);
+      await owner.post(`/imports/${preview.batch.id}/commit`).expect(202);
+      const done = await until(preview.batch.id, 'committed');
+      expect(done).toMatchObject({ error: null, result: { created: 3, failed: 1, stockSet: 2, failures: [{ line: 5, error: 'No price' }] } });
+      await owner.post(`/imports/${preview.batch.id}/commit`).expect(409);
+      expect((await owner.get('/imports').expect(200)).body.find((b: { id: string }) => b.id === preview.batch.id)).toMatchObject({ status: 'committed' });
+    } finally {
+      delete process.env.IMPORT_COMMIT_WAIT_MS;
+    }
   });
 
   it('imports an Excel workbook straight from QuickBooks POS, dates included', async () => {

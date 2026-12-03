@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { api } from '@/lib/api';
 import type { Location } from '@/lib/types';
 import { commitImport, saveMapping } from '../../import-actions';
@@ -11,7 +12,8 @@ interface Preview {
     source: 'qbpos' | 'ample' | 'other';
     fileName: string;
     locationId: string | null;
-    status: 'preview' | 'committed' | 'undone';
+    status: 'preview' | 'running' | 'committed' | 'undone';
+    error: string | null;
     headers: string[];
     mapping: Record<string, string | null>;
   };
@@ -41,6 +43,19 @@ export default async function ImportPreviewPage({ params }: { params: Promise<{ 
   const what = WHAT[batch.kind];
   const importable = (counts.create ?? 0) + (counts.update ?? 0);
 
+  if (batch.status === 'running') {
+    return (
+      <div className="max-w-3xl space-y-4">
+        <AutoRefresh />
+        <h1 className="text-2xl font-semibold">Importing {batch.fileName}…</h1>
+        <p className="text-stone-600">A big file can take a few minutes. This page updates by itself; you can leave it and come back.</p>
+        <Link href={`/b/${tenantId}/import`} className="btn-secondary">
+          Back to Import & export
+        </Link>
+      </div>
+    );
+  }
+
   if (batch.status !== 'preview') {
     return (
       <div className="max-w-3xl space-y-4">
@@ -66,6 +81,12 @@ export default async function ImportPreviewPage({ params }: { params: Promise<{ 
           </p>
         </div>
       </header>
+
+      {batch.error && (
+        <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          The last try didn’t finish: {batch.error} Nothing from it was saved.
+        </p>
+      )}
 
       <section className="grid gap-4 sm:grid-cols-3">
         {batch.kind !== 'loyalty' && <Tile label={`New ${what}`} value={counts.create ?? 0} tone="text-brand" />}

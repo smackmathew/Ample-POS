@@ -157,7 +157,13 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
       ample: ['Account limit'],
       other: ['Account Limit', 'Credit Limit', 'Charge Limit'],
     },
-    { key: 'priceLevel', label: 'Price level', qbpos: ['Price Level', 'Price Level #', 'Price Lvl'], ample: ['Price level'], other: ['Price Level', 'Pricing Level'] },
+    {
+      key: 'priceLevel',
+      label: 'Price level',
+      qbpos: ['Price Level', 'Price Level #', 'Price Lvl'],
+      ample: ['Price level'],
+      other: ['Price Level', 'Pricing Level'],
+    },
     {
       key: 'discount',
       label: 'Discount %',
@@ -440,7 +446,8 @@ export function normalize(kind: ImportKind, headers: string[], rows: string[][],
       if (vendorCost !== null && Number.isNaN(vendorCost)) warnings.push(`Vendor cost “${get('vendorCost')}” isn’t a number; left out`);
       const reorderPoint = parseQuantity(get('reorderPoint'));
       const reorderQuantity = parseQuantity(get('reorderQuantity'));
-      if (reorderPoint !== null && (Number.isNaN(reorderPoint) || reorderPoint < 0)) warnings.push(`Reorder point “${get('reorderPoint')}” isn’t a whole number; left out`);
+      if (reorderPoint !== null && (Number.isNaN(reorderPoint) || reorderPoint < 0))
+        warnings.push(`Reorder point “${get('reorderPoint')}” isn’t a whole number; left out`);
       if (errors.length) return { line, data: null, errors };
       return {
         line,

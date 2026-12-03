@@ -4,7 +4,7 @@ import { getModule, type ModuleId } from '@pos/modules';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Db } from '../core/database';
 import { Events } from '../core/events';
-import { currentTenant, currentUserId } from '../core/request-context';
+import { currentContext, currentTenant, currentUserId, runWithContext, type RequestContext } from '../core/request-context';
 import { ItemDetails, type PriceLevel } from '../catalog/item-details.service';
 import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { GiftCardService } from '../gift-cards/gift-cards.service';
@@ -56,6 +56,14 @@ export interface Planned {
  * would be created or updated, and problems), then imported in one go and
  * recorded so it can be undone.
  */
+/** How long the request that starts an import waits for it (the website gives up on a request after 30 seconds). */
+const COMMIT_WAIT_MS = 20_000;
+/** A run that started this long ago and never finished was cut off (Ample POS restarted); it can be run again. */
+const STALE_RUN = '60 minutes';
+const STALE_RUN_MS = 60 * 60_000;
+
+type CommitResult = Record<string, number | { line: number; error: string }[]> & { failures: { line: number; error: string }[] };
+
 @Injectable()
 export class ImportsService {
   constructor(
@@ -121,6 +129,8 @@ export class ImportsService {
         createdAt: b.createdAt,
         committedAt: b.committedAt,
         undoneAt: b.undoneAt,
+        startedAt: b.startedAt,
+        error: b.error,
         by: schema.users.displayName,
       })
       .from(b)
@@ -170,11 +180,91 @@ export class ImportsService {
     return this.preview(id);
   }
 
-  /** Runs the import. Each row is saved on its own, so one bad row doesn't stop the rest. */
-  async commit(id: string) {
+  /**
+   * Runs the import in its own transaction, in the background: a big file takes
+   * minutes, and the website (and Cloudflare in front of it) gives up on a request
+   * long before that. Waits up to COMMIT_WAIT_MS for it; a small import finishes in
+   * that time and its result comes back as before. Otherwise the answer is
+   * `{ status: 'running' }` and `status(id)` has the result once it's done.
+   */
+  async commit(id: string): Promise<CommitResult | { status: 'running'; id: string }> {
     const batch = await this.find(id);
-    if (batch.status !== 'preview' || !batch.rows) throw new ConflictException('This import has already been run');
+    if (!this.canStart(batch)) {
+      throw new ConflictException(batch.status === 'running' ? 'This import is already running' : 'This import has already been run');
+    }
     await this.requireTool(TOOL_FOR[batch.kind]);
+    if (batch.kind === 'sales' && !batch.locationId) throw new BadRequestException('Choose the location these sales were made at');
+    const ctx = currentContext();
+    // Marked as running in a transaction of its own, so it shows while the import runs.
+    const [claimed] = await this.inOwnTransaction(ctx, () =>
+      this.db.tx
+        .update(schema.importBatches)
+        .set({ status: 'running', startedAt: new Date(), error: null })
+        .where(
+          and(
+            eq(schema.importBatches.id, id),
+            sql`(${schema.importBatches.status} = 'preview' or (${schema.importBatches.status} = 'running' and ${schema.importBatches.startedAt} < now() - ${STALE_RUN}::interval))`,
+          ),
+        )
+        .returning({ id: schema.importBatches.id }),
+    );
+    if (!claimed) throw new ConflictException('This import is already running');
+    const job = this.runInBackground(ctx, id);
+    const wait = Number(process.env.IMPORT_COMMIT_WAIT_MS ?? COMMIT_WAIT_MS);
+    const done = await Promise.race([job, new Promise<null>((resolve) => setTimeout(() => resolve(null), wait).unref())]);
+    if (!done) return { status: 'running', id };
+    if ('error' in done) throw done.error;
+    return done.result;
+  }
+
+  /** Where an import is: running, done (with what it did), or back at preview with why it stopped. */
+  async status(id: string) {
+    const b = await this.find(id);
+    const interrupted = b.status === 'running' && b.startedAt && Date.now() - b.startedAt.getTime() > STALE_RUN_MS;
+    return {
+      id: b.id,
+      status: interrupted ? ('preview' as const) : b.status,
+      startedAt: b.startedAt,
+      committedAt: b.committedAt,
+      error: interrupted ? 'The import stopped before it finished (Ample POS restarted). Nothing was saved; run it again.' : b.error,
+      ...(b.status === 'committed' ? { result: { ...b.stats, failures: b.failures ?? [] } } : {}),
+    };
+  }
+
+  private canStart(b: Batch) {
+    if (!b.rows) return false;
+    if (b.status === 'preview') return true;
+    return b.status === 'running' && !!b.startedAt && Date.now() - b.startedAt.getTime() > STALE_RUN_MS;
+  }
+
+  /** Never rejects: a failure puts the import back to preview with the reason, and is handed back. */
+  private async runInBackground(ctx: RequestContext, id: string): Promise<{ result: CommitResult } | { error: unknown }> {
+    try {
+      return { result: await this.inOwnTransaction(ctx, () => this.commitNow(id)) };
+    } catch (error) {
+      await this.inOwnTransaction(ctx, () =>
+        this.db.tx
+          .update(schema.importBatches)
+          .set({ status: 'preview', startedAt: null, error: friendly(error) })
+          .where(eq(schema.importBatches.id, id)),
+      ).catch(() => undefined);
+      return { error };
+    }
+  }
+
+  /** Runs `fn` in a new transaction as the same person and business as the request that started it. */
+  private inOwnTransaction<T>(ctx: RequestContext, fn: () => Promise<T>): Promise<T> {
+    return this.db.pool.transaction(async (tx) => {
+      if (ctx.user) await tx.execute(sql`select set_config('app.user_id', ${ctx.user.userId}, true)`);
+      await tx.execute(sql`select set_config('app.tenant_id', ${ctx.tenant!.tenantId}, true)`);
+      return runWithContext({ ...ctx, tx }, fn);
+    });
+  }
+
+  /** The import itself. Rows are saved in groups, so one bad row doesn't stop the rest. */
+  private async commitNow(id: string): Promise<CommitResult> {
+    const batch = await this.find(id);
+    if (!batch.rows) throw new ConflictException('This import has already been run');
     const rows = normalize(batch.kind, batch.headers, batch.rows, batch.mapping);
     if (batch.kind === 'sales' && !batch.locationId) throw new BadRequestException('Choose the location these sales were made at');
     const run: Record<ImportKind, () => Promise<{ counts: Record<string, number>; failures: { line: number; error: string }[]; operationId?: string }>> = {
@@ -189,7 +279,14 @@ export class ImportsService {
     await this.db.tx
       .update(schema.importBatches)
       // The rows are kept for the reconciliation report (what the file said against what Ample POS has).
-      .set({ status: 'committed', committedAt: new Date(), stats: stats.counts, operationId: stats.operationId ?? null })
+      .set({
+        status: 'committed',
+        committedAt: new Date(),
+        stats: stats.counts,
+        operationId: stats.operationId ?? null,
+        failures: stats.failures.slice(0, 200),
+        error: null,
+      })
       .where(eq(schema.importBatches.id, id));
     await this.events.audit('import.committed', { type: 'import', id }, { kind: batch.kind, source: batch.source, fileName: batch.fileName, ...stats.counts });
     return { ...stats.counts, failures: stats.failures.slice(0, 200) };
@@ -988,6 +1085,8 @@ export class ImportsService {
       mapping: b.mapping,
       stats: b.stats,
       createdAt: b.createdAt,
+      startedAt: b.startedAt,
+      error: b.error,
     };
   }
 

@@ -71,8 +71,49 @@ public sealed class AmpleClient : IDisposable
         return new Preview(root.GetProperty("batch").GetProperty("id").GetString()!, new PreviewCounts(N("rows"), N("create"), N("update"), N("error")));
     }
 
-    public async Task<CommitResult> CommitAsync(string batchId, CancellationToken cancel = default) =>
-        await Read<CommitResult>(await Send(HttpMethod.Post, $"imports/{batchId}/commit", null, cancel), cancel);
+    /// <summary>How often to ask whether a big import, running in the background, is done.</summary>
+    public TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Runs the import. A small one answers with its result; a big one runs in the
+    /// background (202) and its status is checked until it's done or stopped.
+    /// </summary>
+    public async Task<CommitResult> CommitAsync(string batchId, IProgress<TimeSpan>? running = null, CancellationToken cancel = default)
+    {
+        var res = await Send(HttpMethod.Post, $"imports/{batchId}/commit", null, cancel);
+        if (res.StatusCode != HttpStatusCode.Accepted) return await Read<CommitResult>(res, cancel);
+        var started = DateTime.UtcNow;
+        var missed = 0;
+        while (true)
+        {
+            await Task.Delay(CheckEvery, cancel);
+            running?.Report(DateTime.UtcNow - started);
+            string body;
+            try
+            {
+                body = await (await Send(HttpMethod.Get, $"imports/{batchId}/status", null, cancel)).Content.ReadAsStringAsync(cancel);
+                missed = 0;
+            }
+            catch (AmpleException e) when (e.Status is null || (int)e.Status >= 500)
+            {
+                // The import carries on without us; a blip in the connection isn't the end of it.
+                if (++missed >= 12) throw new AmpleException($"Lost touch with Ample POS while the import was running ({e.Message}). Check Import & export on the website to see whether it finished.");
+                continue;
+            }
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            switch (root.GetProperty("status").GetString())
+            {
+                case "committed":
+                    return root.GetProperty("result").Deserialize<CommitResult>(Json)!;
+                case "running":
+                    continue;
+                default:
+                    var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+                    throw new AmpleException($"{error ?? "The import stopped before it finished."} Nothing from it was saved.");
+            }
+        }
+    }
 
     public async Task<ReconciliationSummary> ReconciliationAsync(CancellationToken cancel = default)
     {

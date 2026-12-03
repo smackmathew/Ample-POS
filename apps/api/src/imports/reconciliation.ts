@@ -260,7 +260,12 @@ export class ImportReconciliation {
     const withAccount = matched.filter((m) => m.r.data.accountBalanceMinor != null);
     if (withCredit.length || withAccount.length) {
       const balances = await this.accounts.balances([...new Set(matched.flatMap((m) => (m.c ? [m.c.id] : [])))]);
-      const sum = (list: typeof matched, pick: (b: { storeCreditMinor: number; chargeMinor: number }) => number, field: 'storeCreditMinor' | 'accountBalanceMinor', label: string) => {
+      const sum = (
+        list: typeof matched,
+        pick: (b: { storeCreditMinor: number; chargeMinor: number }) => number,
+        field: 'storeCreditMinor' | 'accountBalanceMinor',
+        label: string,
+      ) => {
         let file = 0;
         let ample = 0;
         for (const { r, c } of list) {
@@ -274,7 +279,9 @@ export class ImportReconciliation {
       };
       if (withCredit.length) {
         const t = sum(withCredit, (b) => b.storeCreditMinor, 'storeCreditMinor', 'Store credit');
-        checks.push(check('store_credit', 'Store credit owed to customers', 'money', t.file, t.ample, 'Credit used or given since the import shows as a difference.'));
+        checks.push(
+          check('store_credit', 'Store credit owed to customers', 'money', t.file, t.ample, 'Credit used or given since the import shows as a difference.'),
+        );
       }
       if (withAccount.length) {
         const t = sum(withAccount, (b) => b.chargeMinor, 'accountBalanceMinor', 'Account balance');
