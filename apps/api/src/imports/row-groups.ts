@@ -17,6 +17,11 @@ export const ROW_GROUP_SIZE = 500;
  * `state`, and split in half until the failing row is on its own; that row goes to
  * `failed` and the rest are kept. So a file with a few bad rows still takes a few dozen
  * savepoints, not one per row.
+ *
+ * With `runGroup`, a group is first saved in one go (a few statements for all its rows,
+ * not a few per row: on a database across the network that's the difference between
+ * minutes and most of an hour). If that fails, the group is rolled back and its rows
+ * are saved one by one with `run` as above, to find the row at fault.
  */
 export async function inRowGroups<T>(
   tx: Transaction,
@@ -25,26 +30,32 @@ export async function inRowGroups<T>(
   failed: (row: T, err: unknown) => void,
   state: RowState = {},
   size = ROW_GROUP_SIZE,
+  runGroup?: (rows: T[], sp: Transaction) => Promise<void>,
 ): Promise<void> {
-  const group = async (list: T[]): Promise<void> => {
+  const group = async (list: T[], together: boolean): Promise<void> => {
     if (!list.length) return;
     const saved = snapshot(state);
     try {
       await tx.transaction(async (sp) => {
-        for (const row of list) await run(row, sp);
+        if (together && runGroup) await runGroup(list, sp);
+        else for (const row of list) await run(row, sp);
       });
     } catch (err) {
       restore(state, saved);
+      if (together && runGroup) {
+        await group(list, false);
+        return;
+      }
       if (list.length === 1) {
         failed(list[0]!, err);
         return;
       }
       const half = Math.ceil(list.length / 2);
-      await group(list.slice(0, half));
-      await group(list.slice(half));
+      await group(list.slice(0, half), false);
+      await group(list.slice(half), false);
     }
   };
-  for (let i = 0; i < rows.length; i += size) await group(rows.slice(i, i + size));
+  for (let i = 0; i < rows.length; i += size) await group(rows.slice(i, i + size), true);
 }
 
 interface Snapshot {

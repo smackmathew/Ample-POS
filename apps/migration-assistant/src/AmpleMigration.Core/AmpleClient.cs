@@ -74,6 +74,9 @@ public sealed class AmpleClient : IDisposable
     /// <summary>How often to ask whether a big import, running in the background, is done.</summary>
     public TimeSpan CheckEvery { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long one "is it done yet?" check may take before it counts as a missed answer.</summary>
+    public TimeSpan CheckWait { get; init; } = TimeSpan.FromSeconds(60);
+
     /// <summary>
     /// Runs the import. A small one answers with its result; a big one runs in the
     /// background (202) and its status is checked until it's done or stopped.
@@ -89,15 +92,22 @@ public sealed class AmpleClient : IDisposable
             await Task.Delay(CheckEvery, cancel);
             running?.Report(DateTime.UtcNow - started);
             string body;
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            wait.CancelAfter(CheckWait);
             try
             {
-                body = await (await Send(HttpMethod.Get, $"imports/{batchId}/status", null, cancel)).Content.ReadAsStringAsync(cancel);
+                body = await (await Send(HttpMethod.Get, $"imports/{batchId}/status", null, wait.Token)).Content.ReadAsStringAsync(wait.Token);
                 missed = 0;
             }
-            catch (AmpleException e) when (e.Status is null || (int)e.Status >= 500)
+            catch (Exception e) when (!cancel.IsCancellationRequested && (e is OperationCanceledException || e is AmpleException { Status: null } || e is AmpleException { Status: >= (HttpStatusCode)500 }))
             {
-                // The import carries on without us; a blip in the connection isn't the end of it.
-                if (++missed >= 12) throw new AmpleException($"Lost touch with Ample POS while the import was running ({e.Message}). Check Import & export on the website to see whether it finished.");
+                // The import carries on without us; a blip in the connection, or a check that
+                // gets no answer, isn't the end of it. Only Stop ends the wait.
+                if (++missed >= 12)
+                {
+                    var why = e is OperationCanceledException ? "no answer" : e.Message;
+                    throw new AmpleException($"Lost touch with Ample POS while the import was running ({why}). Check Import & export on the website to see whether it finished.");
+                }
                 continue;
             }
             using var doc = JsonDocument.Parse(body);
