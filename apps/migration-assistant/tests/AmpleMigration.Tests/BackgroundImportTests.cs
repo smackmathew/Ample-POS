@@ -75,9 +75,9 @@ public class BackgroundImportTests
     {
         var answers = new Answers(
             (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""),
-            (HttpStatusCode.OK, """{"status":"preview","error":"Turn on Inventory first."}"""));
+            (HttpStatusCode.OK, """{"status":"preview","error":"Turn on Inventory in Tools first"}"""));
         using var client = Client(answers);
         var e = await Assert.ThrowsAsync<AmpleException>(() => client.CommitAsync("b1"));
-        Assert.Equal("Turn on Inventory first. Nothing from it was saved.", e.Message);
+        Assert.Equal("Turn on Inventory in Tools first. Nothing from it was saved.", e.Message);
     }
 }
