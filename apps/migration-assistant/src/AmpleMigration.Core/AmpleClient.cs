@@ -120,7 +120,9 @@ public sealed class AmpleClient : IDisposable
                     continue;
                 default:
                     var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-                    throw new AmpleException($"{error ?? "The import stopped before it finished."} Nothing from it was saved.");
+                    var why = (error ?? "The import stopped before it finished.").TrimEnd();
+                    if (!why.EndsWith('.') && !why.EndsWith('!') && !why.EndsWith('?')) why += ".";
+                    throw new AmpleException($"{why} Nothing from it was saved.");
             }
         }
     }

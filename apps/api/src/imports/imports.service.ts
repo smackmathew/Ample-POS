@@ -194,6 +194,8 @@ export class ImportsService {
       throw new ConflictException(batch.status === 'running' ? 'This import is already running' : 'This import has already been run');
     }
     await this.requireTool(TOOL_FOR[batch.kind]);
+    // Items with stock counts need Inventory: say so now, not after saving every item and rolling them back.
+    if (batch.kind === 'products' && batch.locationId && (batch.mapping as Record<string, string | null> | null)?.onHand) await this.requireTool('inventory');
     if (batch.kind === 'sales' && !batch.locationId) throw new BadRequestException('Choose the location these sales were made at');
     const ctx = currentContext();
     // Marked as running in a transaction of its own, so it shows while the import runs.

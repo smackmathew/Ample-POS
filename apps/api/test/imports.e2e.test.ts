@@ -234,18 +234,24 @@ describe('importing from QuickBooks POS', () => {
     };
     process.env.IMPORT_COMMIT_WAIT_MS = '0';
     try {
-      // Stock can't be set with Inventory off: the run fails and the import goes back to preview, with why.
       const preview = (
         await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: QB_ITEMS, locationId: store.id }).expect(201)
       ).body;
+      // Items with stock counts and Inventory off: turned down before anything runs, saying which tool.
       await owner.put('/modules/inventory', { enabled: false }).expect(200);
+      expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(403)).body.message).toBe('Turn on Inventory in Tools first');
+      expect((await owner.get(`/imports/${preview.batch.id}/status`).expect(200)).body).toMatchObject({ status: 'preview', startedAt: null });
+      await owner.put('/modules/inventory', { enabled: true }).expect(200);
+
+      // The stock location archived meanwhile: the run fails and the import goes back to preview, with why.
+      await owner.patch(`/locations/${store.id}`, { archived: true }).expect(200);
       expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(202)).body).toEqual({ status: 'running', id: preview.batch.id });
       const failed = await until(preview.batch.id, 'preview');
-      expect(failed.error).toMatch(/inventory/i);
+      expect(failed.error).toMatch(/location/i);
       expect((await owner.get('/catalog/lookup?code=1001').expect(404)).status).toBe(404);
 
-      // Run again with Inventory on: it finishes in the background, and the result is kept.
-      await owner.put('/modules/inventory', { enabled: true }).expect(200);
+      // Run again with the location back: it finishes in the background, and the result is kept.
+      await owner.patch(`/locations/${store.id}`, { archived: false }).expect(200);
       await owner.post(`/imports/${preview.batch.id}/commit`).expect(202);
       const done = await until(preview.batch.id, 'committed');
       expect(done).toMatchObject({ error: null, result: { created: 3, failed: 1, stockSet: 2, failures: [{ line: 5, error: 'No price' }] } });
