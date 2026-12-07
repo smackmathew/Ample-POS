@@ -71,6 +71,40 @@ public class BackgroundImportTests
     }
 
     [Fact]
+    public async Task When_the_website_gives_up_on_Import_the_Assistant_asks_how_it_went()
+    {
+        var answers = new Answers(
+            (HttpStatusCode.InternalServerError, "{}"),
+            (HttpStatusCode.OK, """{"status":"running"}"""),
+            (HttpStatusCode.OK, """{"status":"committed","result":{"created":11671,"updated":0,"failed":0,"seconds":41.5,"notes":["Saved in one go"],"failures":[]}}"""));
+        using var client = Client(answers);
+        var result = await client.CommitAsync("b1");
+        Assert.Equal(new CommitResult(11671, 0, 0), result with { Seconds = null, Notes = null });
+        Assert.Equal(41.5, result.Seconds);
+        Assert.Equal(new[] { "Saved in one go" }, result.Notes);
+        Assert.Equal(new[] { "POST /api/imports/b1/commit", "GET /api/imports/b1/status", "GET /api/imports/b1/status" }, answers.Asked);
+    }
+
+    [Fact]
+    public async Task An_import_run_before_is_picked_up_not_failed()
+    {
+        var answers = new Answers(
+            (HttpStatusCode.Conflict, """{"message":"This import has already been run"}"""),
+            (HttpStatusCode.OK, """{"status":"committed","result":{"created":5,"updated":0,"failed":0,"failures":[]}}"""));
+        using var client = Client(answers);
+        Assert.Equal(new CommitResult(5, 0, 0), await client.CommitAsync("b1"));
+    }
+
+    [Fact]
+    public async Task An_import_that_never_started_reports_the_first_answer()
+    {
+        var answers = new Answers((HttpStatusCode.BadGateway, "{}"), (HttpStatusCode.OK, """{"status":"preview","error":null}"""));
+        using var client = Client(answers);
+        var e = await Assert.ThrowsAsync<AmpleException>(() => client.CommitAsync("b1"));
+        Assert.Equal("Ample POS answered 502 Bad Gateway", e.Message);
+    }
+
+    [Fact]
     public async Task A_run_that_stopped_says_why()
     {
         var answers = new Answers(

@@ -91,6 +91,29 @@ describe('importing from QuickBooks POS', () => {
     ]);
   });
 
+  it('updates an item two rows point to (a shared UPC) without slowing the import down', async () => {
+    const { owner, store } = await shop();
+    const first = (await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: QB_ITEMS, locationId: store.id }).expect(201))
+      .body;
+    await owner.post(`/imports/${first.batch.id}/commit`).expect(200);
+    // Item 1099 is new in QuickBooks POS but carries the jacket's UPC: both rows land on the jacket, the later one last.
+    const again = [
+      QB_ITEMS.split('\r\n')[0],
+      '1001,Rain Jacket,Rain jacket,Navy,L,Outerwear,130.00,54.25,012345678905,RJ-NAVY-L,8',
+      ',Rain Jacket,Rain jacket,Navy,L,Outerwear,131.00,54.25,012345678905,,8',
+      '1002,Rain Jacket,Rain jacket,Navy,M,Outerwear,129.00,54.25,012345678912,,3',
+    ].join('\r\n');
+    const second = (await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items-2.csv', csv: again, locationId: store.id }).expect(201))
+      .body;
+    const result = (await owner.post(`/imports/${second.batch.id}/commit`).expect(200)).body;
+    expect(result).toMatchObject({ created: 0, updated: 3, failed: 0 });
+    expect(result.notes[0]).toMatch(/0 group\(s\) turned down/);
+    expect(JSON.stringify((await owner.get('/catalog/lookup?code=012345678905').expect(200)).body)).toContain('13100');
+    // Undo puts the jacket back to the first import's price.
+    await owner.post(`/imports/${second.batch.id}/undo`).expect(200);
+    expect(JSON.stringify((await owner.get('/catalog/lookup?code=012345678905').expect(200)).body)).toContain('12900');
+  });
+
   it('lets the columns be re-mapped before importing', async () => {
     const { owner } = await shop();
     const csv = 'Code,Title,Retail,Sale\nA1,Apron,20.00,15.00';

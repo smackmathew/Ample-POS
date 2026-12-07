@@ -63,7 +63,7 @@ const COMMIT_WAIT_MS = 20_000;
 const STALE_RUN = '60 minutes';
 const STALE_RUN_MS = 60 * 60_000;
 
-type CommitResult = Record<string, number | { line: number; error: string }[]> & { failures: { line: number; error: string }[] };
+type CommitResult = Record<string, number | string[] | { line: number; error: string }[]> & { failures: { line: number; error: string }[] };
 
 @Injectable()
 export class ImportsService {
@@ -270,7 +270,10 @@ export class ImportsService {
     if (!batch.rows) throw new ConflictException('This import has already been run');
     const rows = normalize(batch.kind, batch.headers, batch.rows, batch.mapping);
     if (batch.kind === 'sales' && !batch.locationId) throw new BadRequestException('Choose the location these sales were made at');
-    const run: Record<ImportKind, () => Promise<{ counts: Record<string, number>; failures: { line: number; error: string }[]; operationId?: string }>> = {
+    const run: Record<
+      ImportKind,
+      () => Promise<{ counts: Record<string, number>; failures: { line: number; error: string }[]; operationId?: string; notes?: string[] }>
+    > = {
       products: () => this.importProducts(batch, rows as NormalizedRow<ProductRow>[]),
       customers: () => this.importCustomers(batch, rows as NormalizedRow<CustomerRow>[]),
       suppliers: () => this.importSuppliers(batch, rows as NormalizedRow<SupplierRow>[]),
@@ -278,21 +281,25 @@ export class ImportsService {
       loyalty: () => this.importLoyalty(batch, rows as NormalizedRow<LoyaltyRow>[]),
       sales: () => this.importSales(batch, rows as NormalizedRow<SaleHistoryRow>[]),
     };
+    const started = Date.now();
     const stats = await run[batch.kind]();
+    // How long it took, and anything worth knowing about why: shown in the Assistant's diagnostics.
+    const counts = { ...stats.counts, seconds: Math.round((Date.now() - started) / 100) / 10 };
+    const notes = stats.notes ?? [];
     await this.db.tx
       .update(schema.importBatches)
       // The rows are kept for the reconciliation report (what the file said against what Ample POS has).
       .set({
         status: 'committed',
         committedAt: new Date(),
-        stats: stats.counts,
+        stats: { ...counts, ...(notes.length ? { notes } : {}) },
         operationId: stats.operationId ?? null,
         failures: stats.failures.slice(0, 200),
         error: null,
       })
       .where(eq(schema.importBatches.id, id));
     await this.events.audit('import.committed', { type: 'import', id }, { kind: batch.kind, source: batch.source, fileName: batch.fileName, ...stats.counts });
-    return { ...stats.counts, failures: stats.failures.slice(0, 200) };
+    return { ...counts, ...(notes.length ? { notes } : {}), failures: stats.failures.slice(0, 200) };
   }
 
   /** Takes an import back out: new records archived or removed, changed ones restored, stock reversed. */
@@ -720,6 +727,9 @@ export class ImportsService {
     const purchasingOn = data.some((d) => d.vendor) ? await this.toolOn('purchasing') : false;
     const suppliers = purchasingOn ? await this.existingSuppliers(data.flatMap((d) => (d.vendor ? [{ name: d.vendor } as SupplierRow] : []))) : new Map();
 
+    const startedAt = Date.now();
+    const notes: string[] = [];
+    let turnedDown = 0;
     const todo: (NormalizedRow<ProductRow> & { data: ProductRow })[] = [];
     for (const r of rows) {
       if (!r.data) continue;
@@ -858,9 +868,19 @@ export class ImportsService {
       { counts: [counts], maps: [newProducts, suppliers], arrays: [stock] },
       ROW_GROUP_SIZE,
       (list, sp) => this.saveProductsTogether(list, sp, { batch, bySku, byBarcode, newProducts, counts, stock, purchasingOn, perRow }),
+      (size, err) => {
+        turnedDown++;
+        const why = `A group of ${size} items was turned down and split: ${err instanceof Error ? err.message.split('\n')[0]!.slice(0, 300) : String(err)}`;
+        if (notes.length < 5) notes.push(why);
+        // The underlying database error, when the message is the failed query.
+        const cause = (err as { cause?: { message?: string } })?.cause?.message;
+        if (cause && notes.length < 5) notes.push(`  cause: ${cause.slice(0, 300)}`);
+      },
     );
+    const savedAt = Date.now();
 
     let operationId: string | undefined;
+    const stockFrom = Date.now();
     if (stock.length && batch.locationId) {
       await this.requireTool('inventory');
       const trackedIds = new Set<string>();
@@ -899,7 +919,11 @@ export class ImportsService {
         );
       }
     }
-    return { counts, failures, operationId };
+    const done = Date.now();
+    notes.unshift(
+      `Saving items took ${((savedAt - startedAt) / 1000).toFixed(1)} s; stock ${((done - stockFrom) / 1000).toFixed(1)} s; ${turnedDown} group(s) turned down.`,
+    );
+    return { counts, failures, operationId, notes };
   }
 
   /**
@@ -925,15 +949,27 @@ export class ImportsService {
     const { tenantId } = currentTenant();
     const { batch, bySku, byBarcode, newProducts, counts, stock } = ctx;
     for (const r of list) if (r.data.vendor && ctx.purchasingOn) await ctx.perRow(r, sp);
+    // A row matching an item an earlier row in the group already updates (two QuickBooks
+    // items sharing a UPC, say) is saved on its own after the rest, as row by row would.
+    const later: typeof list = [];
+    const taken = new Set<string>();
     const plan = list
       .filter((r) => !(r.data.vendor && ctx.purchasingOn))
-      .map((r) => {
+      .flatMap((r) => {
         const d = r.data;
         const key = d.sku?.toLowerCase();
         const found = (key && bySku.get(key)) || d.barcodes.map((b) => byBarcode.get(b)).find(Boolean) || null;
-        return { d, found, id: found?.id ?? '' };
+        if (found && taken.has(found.id)) {
+          later.push(r);
+          return [];
+        }
+        if (found) taken.add(found.id);
+        return [{ d, found, id: found?.id ?? '' }];
       });
-    if (!plan.length) return;
+    if (!plan.length) {
+      for (const r of later) await ctx.perRow(r, sp);
+      return;
+    }
     const items: Omit<typeof schema.importBatchItems.$inferInsert, 'tenantId' | 'batchId'>[] = [];
     const v = schema.productVariants;
     const p = schema.products;
@@ -941,7 +977,6 @@ export class ImportsService {
 
     // Items already in Ample POS: updated, keeping what they were for undo.
     const updates = plan.filter((x) => x.found);
-    if (new Set(updates.map((x) => x.id)).size !== updates.length) throw new Error('Two rows in this group update the same item');
     if (updates.length) {
       const productIds = [...new Set(updates.map((x) => x.found!.productId))];
       const pvs = await sp
@@ -1088,6 +1123,7 @@ export class ImportsService {
       else counts.created++;
       if (x.d.onHand !== null && batch.locationId) stock.push({ variantId: x.id, onHand: x.d.onHand });
     }
+    for (const r of later) await ctx.perRow(r, sp);
   }
 
   private async importCustomers(batch: Batch, rows: NormalizedRow<CustomerRow>[]) {

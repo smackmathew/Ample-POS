@@ -15,7 +15,14 @@ public sealed record Pairing(string ApiKey, string TenantId, string BusinessName
 public sealed record Location(string Id, string Name, DateTime? ArchivedAt);
 public sealed record PreviewCounts(int Rows, int Create, int Update, int Error);
 public sealed record Preview(string BatchId, PreviewCounts Counts);
-public sealed record CommitResult(int Created, int Updated, int Failed);
+public sealed record CommitResult(int Created, int Updated, int Failed)
+{
+    /// <summary>How long Ample POS took, in seconds.</summary>
+    public double? Seconds { get; init; }
+
+    /// <summary>What Ample POS noted while importing (timings, groups it had to split), for the diagnostics.</summary>
+    public string[]? Notes { get; init; }
+}
 public sealed record ReconciliationSummary(int Imports, int Checks, int Matching, int Differences);
 
 /// <summary>
@@ -83,14 +90,30 @@ public sealed class AmpleClient : IDisposable
     /// </summary>
     public async Task<CommitResult> CommitAsync(string batchId, IProgress<TimeSpan>? running = null, CancellationToken cancel = default)
     {
-        var res = await Send(HttpMethod.Post, $"imports/{batchId}/commit", null, cancel);
-        if (res.StatusCode != HttpStatusCode.Accepted) return await Read<CommitResult>(res, cancel);
+        HttpResponseMessage res;
+        AmpleException? notStarted = null;
+        try
+        {
+            res = await Send(HttpMethod.Post, $"imports/{batchId}/commit", null, cancel);
+            if (res.StatusCode != HttpStatusCode.Accepted) return await Read<CommitResult>(res, cancel);
+        }
+        catch (Exception e) when (!cancel.IsCancellationRequested && (e is OperationCanceledException || e is AmpleException { Status: null } || e is AmpleException { Status: >= (HttpStatusCode)500 } || e is AmpleException { Status: HttpStatusCode.Conflict }))
+        {
+            // The website can give up waiting while Ample POS has started the import, and an
+            // earlier try may have run it already: ask how it's doing before calling it failed.
+            notStarted = e as AmpleException ?? new AmpleException("Ample POS didn’t answer.");
+        }
         var started = DateTime.UtcNow;
+        var first = notStarted is not null;
         var missed = 0;
         while (true)
         {
-            await Task.Delay(CheckEvery, cancel);
-            running?.Report(DateTime.UtcNow - started);
+            if (!first)
+            {
+                await Task.Delay(CheckEvery, cancel);
+                running?.Report(DateTime.UtcNow - started);
+            }
+            first = false;
             string body;
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             wait.CancelAfter(CheckWait);
@@ -118,6 +141,9 @@ public sealed class AmpleClient : IDisposable
                     return root.GetProperty("result").Deserialize<CommitResult>(Json)!;
                 case "running":
                     continue;
+                case "preview" when notStarted is not null && !(root.TryGetProperty("error", out var pe) && pe.ValueKind == JsonValueKind.String):
+                    // It never started: the first answer was the real one.
+                    throw notStarted;
                 default:
                     var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
                     var why = (error ?? "The import stopped before it finished.").TrimEnd();
