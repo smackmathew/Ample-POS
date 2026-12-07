@@ -921,7 +921,7 @@ export const importBatches = pgTable('import_batches', {
   headers: text('headers').array().notNull(),
   rows: jsonb('rows').$type<string[][] | null>(),
   mapping: jsonb('mapping').$type<Record<string, string | null>>().notNull(),
-  stats: jsonb('stats').$type<Record<string, number>>().notNull().default({}),
+  stats: jsonb('stats').$type<Record<string, number | string[]>>().notNull().default({}),
   operationId: uuid('operation_id'),
   createdBy: uuid('created_by'),
   createdAt: createdAt(),

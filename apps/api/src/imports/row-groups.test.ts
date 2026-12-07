@@ -62,11 +62,12 @@ describe('inRowGroups', () => {
     expect(byName.get('before')).toBe(1);
   });
 
-  it('saves a group in one go, and when that fails saves it row by row to find the bad row', async () => {
+  it('saves a group in one go, and when that fails splits it in halves saved in one go, down to the bad row', async () => {
     const tx = fakeTx();
     const counts = { created: 0, failed: 0 };
     const together: number[][] = [];
     const oneByOne: number[] = [];
+    const turnedDown: number[] = [];
     const failed: number[] = [];
     await inRowGroups(
       tx as unknown as Transaction,
@@ -87,12 +88,18 @@ describe('inRowGroups', () => {
         counts.created += rows.length;
         if (rows.includes(6)) throw new Error('the database turned the group down');
       },
+      (size) => turnedDown.push(size),
     );
+    // The failing group is halved, each half again saved in one go, down to the bad row.
     expect(together).toEqual([
       [0, 1, 2, 3, 4],
       [5, 6, 7, 8, 9],
+      [5, 6, 7],
+      [5, 6],
+      [8, 9],
     ]);
-    expect(oneByOne).toEqual([5, 7, 8, 9]);
+    expect(oneByOne).toEqual([5, 7]);
+    expect(turnedDown).toEqual([5, 3, 2]);
     expect(failed).toEqual([6]);
     expect(counts).toEqual({ created: 9, failed: 1 });
   });

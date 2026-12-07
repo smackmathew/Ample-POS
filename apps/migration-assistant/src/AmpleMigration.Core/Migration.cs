@@ -67,6 +67,8 @@ public sealed class Migration(AmpleClient ample)
                 var name = u.File.Name;
                 var running = new Progress<TimeSpan>(t => progress?.Report($"Importing {name}… still working ({Elapsed(t)}). Big files take a few minutes."));
                 u.Result = await ample.CommitAsync(u.Preview!.BatchId, running, cancel);
+                if (u.Result.Seconds is { } seconds) progress?.Report($"{name}: done in {Elapsed(TimeSpan.FromSeconds(seconds))} on Ample POS.");
+                foreach (var note in u.Result.Notes ?? []) progress?.Report($"{name}: {note}");
             }
             catch (AmpleException e)
             {

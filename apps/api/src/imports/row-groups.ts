@@ -18,10 +18,12 @@ export const ROW_GROUP_SIZE = 500;
  * `failed` and the rest are kept. So a file with a few bad rows still takes a few dozen
  * savepoints, not one per row.
  *
- * With `runGroup`, a group is first saved in one go (a few statements for all its rows,
- * not a few per row: on a database across the network that's the difference between
- * minutes and most of an hour). If that fails, the group is rolled back and its rows
- * are saved one by one with `run` as above, to find the row at fault.
+ * With `runGroup`, a group is saved in one go (a few statements for all its rows, not a
+ * few per row: on a database across the network that's the difference between minutes
+ * and most of an hour). If that fails, the group is rolled back and its halves are each
+ * saved in one go, and so on down to the row at fault, which is tried alone with `run`
+ * to get its own error. So a bad row costs a few dozen statements, not 500 rows saved
+ * one by one. `groupFailed` hears why each group was turned down.
  */
 export async function inRowGroups<T>(
   tx: Transaction,
@@ -31,31 +33,30 @@ export async function inRowGroups<T>(
   state: RowState = {},
   size = ROW_GROUP_SIZE,
   runGroup?: (rows: T[], sp: Transaction) => Promise<void>,
+  groupFailed?: (rows: number, err: unknown) => void,
 ): Promise<void> {
-  const group = async (list: T[], together: boolean): Promise<void> => {
+  const group = async (list: T[]): Promise<void> => {
     if (!list.length) return;
+    const together = Boolean(runGroup) && list.length > 1;
     const saved = snapshot(state);
     try {
       await tx.transaction(async (sp) => {
-        if (together && runGroup) await runGroup(list, sp);
+        if (together) await runGroup!(list, sp);
         else for (const row of list) await run(row, sp);
       });
     } catch (err) {
       restore(state, saved);
-      if (together && runGroup) {
-        await group(list, false);
-        return;
-      }
+      if (together) groupFailed?.(list.length, err);
       if (list.length === 1) {
         failed(list[0]!, err);
         return;
       }
       const half = Math.ceil(list.length / 2);
-      await group(list.slice(0, half), false);
-      await group(list.slice(half), false);
+      await group(list.slice(0, half));
+      await group(list.slice(half));
     }
   };
-  for (let i = 0; i < rows.length; i += size) await group(rows.slice(i, i + size), true);
+  for (let i = 0; i < rows.length; i += size) await group(rows.slice(i, i + size));
 }
 
 interface Snapshot {
