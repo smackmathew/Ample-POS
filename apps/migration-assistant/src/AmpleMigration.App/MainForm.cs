@@ -457,10 +457,18 @@ public sealed class MainForm : Form
             ShowResults();
         }
         import.Enabled = false;
-        var summary = await client.ReconciliationAsync(token);
-        Log(summary.Checks == summary.Matching
-            ? $"Done. The migration report shows all {summary.Checks} checks matching."
-            : $"Done. The migration report shows {summary.Checks - summary.Matching} of {summary.Checks} checks differing; open it to see where.");
+        try
+        {
+            var summary = await client.ReconciliationAsync(token);
+            Log(summary.Checks == summary.Matching
+                ? $"Done. The migration report shows all {summary.Checks} checks matching."
+                : $"Done. The migration report shows {summary.Checks - summary.Matching} of {summary.Checks} checks differing; open it to see where.");
+        }
+        catch (Exception e) when (e is AmpleException or System.Net.Http.HttpRequestException || (e is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            // Everything is imported; only the summary didn't come back.
+            Log($"Done: everything is imported. The migration report didn’t load here ({e.Message}); open it on the website.");
+        }
         report.Visible = true;
         steps.SetDone(3, true);
     }

@@ -395,4 +395,29 @@ describe('importing from QuickBooks POS', () => {
     await staff.get('/migration/reconciliation').expect(403);
     await staff.post('/migration/sign-off', {}).expect(403);
   });
+
+  it('skips sales already imported when the same file comes again, and reports only the latest import of a file', async () => {
+    const { owner, store } = await shop();
+    const history =
+      'Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax\n2001,3/14/2024,,Gift wrap,1,3.00,0.24\n2001,3/14/2024,,Gift wrap,1,3.00,0.24\n2002,3/15/2024,,Mug,1,12.00,0.96';
+    const send = async (csv: string) => {
+      const p = (await owner.post('/imports', { kind: 'sales', source: 'qbpos', fileName: 'sales.csv', csv, locationId: store.id }).expect(201)).body;
+      return (await owner.post(`/imports/${p.batch.id}/commit`).expect(200)).body;
+    };
+    expect(await send(history)).toMatchObject({ created: 3 });
+    // The same file again, with one new receipt: only the new line goes in.
+    const again = await send(`${history}\n2003,3/16/2024,,Card,1,4.00,0.32`);
+    expect(again).toMatchObject({ created: 1 });
+    expect(again.notes).toEqual(['3 sales lines were already in Ample POS from an earlier import and were skipped.']);
+    const sql = adminSql();
+    const [row] = await sql`select count(*)::int as n from sales_history where tenant_id = ${owner.tenantId!}`;
+    await sql.end();
+    expect(row?.n).toBe(4);
+
+    const report = (await owner.get('/migration/reconciliation').expect(200)).body;
+    expect(report.imports).toHaveLength(1);
+    const checks = Object.fromEntries(report.imports[0].checks.map((c: { key: string; file: number; ample: number }) => [c.key, [c.file, c.ample]]));
+    const total = 300 + 24 + 300 + 24 + 1200 + 96 + 400 + 32;
+    expect(checks).toEqual({ lines: [4, 4], receipts: [3, 3], total: [total, total], tax: [24 + 24 + 96 + 32, 24 + 24 + 96 + 32] });
+  });
 });

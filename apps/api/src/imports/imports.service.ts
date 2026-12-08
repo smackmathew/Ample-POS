@@ -729,6 +729,7 @@ export class ImportsService {
 
     const startedAt = Date.now();
     const notes: string[] = [];
+    const timing: Record<string, number> = {};
     let turnedDown = 0;
     const todo: (NormalizedRow<ProductRow> & { data: ProductRow })[] = [];
     for (const r of rows) {
@@ -867,7 +868,7 @@ export class ImportsService {
       },
       { counts: [counts], maps: [newProducts, suppliers], arrays: [stock] },
       ROW_GROUP_SIZE,
-      (list, sp) => this.saveProductsTogether(list, sp, { batch, bySku, byBarcode, newProducts, counts, stock, purchasingOn, perRow }),
+      (list, sp) => this.saveProductsTogether(list, sp, { batch, bySku, byBarcode, newProducts, counts, stock, purchasingOn, perRow, timing }),
       (size, err) => {
         turnedDown++;
         const why = `A group of ${size} items was turned down and split: ${err instanceof Error ? err.message.split('\n')[0]!.slice(0, 300) : String(err)}`;
@@ -923,6 +924,8 @@ export class ImportsService {
     notes.unshift(
       `Saving items took ${((savedAt - startedAt) / 1000).toFixed(1)} s; stock ${((done - stockFrom) / 1000).toFixed(1)} s; ${turnedDown} group(s) turned down.`,
     );
+    const steps = Object.entries(timing).sort((x, y) => y[1] - x[1]);
+    if (steps.length) notes.splice(1, 0, `Where the saving went: ${steps.map(([k, ms]) => `${k} ${(ms / 1000).toFixed(1)} s`).join(', ')}.`);
     return { counts, failures, operationId, notes };
   }
 
@@ -943,11 +946,17 @@ export class ImportsService {
       counts: { created: number; updated: number };
       stock: { variantId: string; onHand: number }[];
       purchasingOn: boolean;
+      timing: Record<string, number>;
       perRow: (r: NormalizedRow<ProductRow> & { data: ProductRow }, sp: Transaction) => Promise<void>;
     },
   ) {
     const { tenantId } = currentTenant();
     const { batch, bySku, byBarcode, newProducts, counts, stock } = ctx;
+    let last = Date.now();
+    const mark = (step: string) => {
+      ctx.timing[step] = (ctx.timing[step] ?? 0) + Date.now() - last;
+      last = Date.now();
+    };
     for (const r of list) if (r.data.vendor && ctx.purchasingOn) await ctx.perRow(r, sp);
     // A row matching an item an earlier row in the group already updates (two QuickBooks
     // items sharing a UPC, say) is saved on its own after the rest, as row by row would.
@@ -975,6 +984,7 @@ export class ImportsService {
     const p = schema.products;
     const list_ = <T>(rows: T[], row: (x: T) => SQL) => sql.join(rows.map(row), sql`, `);
 
+    mark('setup');
     // Items already in Ample POS: updated, keeping what they were for undo.
     const updates = plan.filter((x) => x.found);
     if (updates.length) {
@@ -1013,6 +1023,7 @@ export class ImportsService {
       for (const id of productIds) items.push({ entityType: 'product', entityId: id, action: 'updated', before: ppBefore.get(id) ?? null });
     }
 
+    mark('updated items');
     // New items: rows with the same product name and a variant (color, size...) become one product.
     const newProductRows: (typeof p.$inferInsert)[] = [];
     const newVariantRows: (typeof v.$inferInsert)[] = [];
@@ -1043,12 +1054,14 @@ export class ImportsService {
     if (newProductRows.length) await sp.insert(p).values(newProductRows);
     if (newVariantRows.length) await sp.insert(v).values(newVariantRows);
 
+    mark('new items');
     const codes = plan.flatMap((x) => x.d.barcodes.map((barcode) => ({ tenantId, variantId: x.id, barcode })));
     if (codes.length) {
       const added = await sp.insert(schema.variantBarcodes).values(codes).onConflictDoNothing().returning({ barcode: schema.variantBarcodes.barcode });
       for (const a of added) items.push({ entityType: 'barcode', entityId: a.barcode, action: 'created', before: null });
     }
 
+    mark('barcodes');
     // Price levels 2-5: set, or with no price, removed.
     const priced = plan.filter((x) => Object.keys(x.d.levelPrices ?? {}).length);
     if (priced.length) {
@@ -1076,6 +1089,7 @@ export class ImportsService {
         });
     }
 
+    mark('price levels');
     const reorder = batch.locationId ? plan.filter((x) => x.d.reorderPoint != null) : [];
     if (reorder.length) {
       const r = schema.reorderPoints;
@@ -1115,6 +1129,7 @@ export class ImportsService {
       }
     }
 
+    mark('reorder points');
     for (let i = 0; i < items.length; i += 1000) {
       await sp.insert(schema.importBatchItems).values(items.slice(i, i + 1000).map((item) => ({ ...item, tenantId, batchId: batch.id })));
     }
@@ -1123,7 +1138,9 @@ export class ImportsService {
       else counts.created++;
       if (x.d.onHand !== null && batch.locationId) stock.push({ variantId: x.id, onHand: x.d.onHand });
     }
+    mark('undo records');
     for (const r of later) await ctx.perRow(r, sp);
+    mark('rows matching the same item');
   }
 
   private async importCustomers(batch: Batch, rows: NormalizedRow<CustomerRow>[]) {
@@ -1385,7 +1402,28 @@ export class ImportsService {
     const find = await this.customerFinder(data.map((d) => ({ email: d.customerEmail, phone: null, name: d.customerName })));
     const { bySku } = await this.existingVariants(data.map((d) => ({ sku: d.sku, barcodes: [] }) as unknown as ProductRow));
     const failures = rows.filter((r) => !r.data).map((r) => ({ line: r.line, error: r.errors.join('; ') }));
-    const values = data.map((d) => ({
+    // Lines already in Ample POS from an earlier import (the same sales sent again) are
+    // skipped, one for one: a receipt with the same line twice keeps both.
+    const h = schema.salesHistory;
+    const lineKey = (x: { receipt: string | null; soldOn: string; sku: string | null; quantity: number; totalMinor: number }) =>
+      [x.receipt, x.soldOn, x.sku ?? '', x.quantity, x.totalMinor].join('|');
+    const already = new Map<string, number>();
+    const receiptList = [...new Set(data.flatMap((d) => (d.receipt ? [d.receipt] : [])))];
+    for (let i = 0; i < receiptList.length; i += 1000) {
+      const found = await this.db.tx
+        .select({ receipt: h.receipt, soldOn: h.soldOn, sku: h.sku, quantity: h.quantity, totalMinor: h.totalMinor })
+        .from(h)
+        .where(and(eq(h.locationId, batch.locationId!), inArray(h.receipt, receiptList.slice(i, i + 1000)), sql`${h.batchId} <> ${batch.id}`));
+      for (const f of found) already.set(lineKey(f), (already.get(lineKey(f)) ?? 0) + 1);
+    }
+    const fresh = data.filter((d) => {
+      if (!d.receipt) return true;
+      const n = already.get(lineKey(d)) ?? 0;
+      if (!n) return true;
+      already.set(lineKey(d), n - 1);
+      return false;
+    });
+    const values = fresh.map((d) => ({
       tenantId,
       batchId: batch.id,
       locationId: batch.locationId!,
@@ -1409,8 +1447,15 @@ export class ImportsService {
         receipts,
         linkedCustomers: values.filter((v) => v.customerId).length,
         linkedProducts: values.filter((v) => v.variantId).length,
+        // Lines skipped as already imported, so the migration report can count them as there.
+        alreadyImported: data.length - fresh.length,
+        alreadyImportedMinor: data.reduce((t, d) => t + d.totalMinor + d.taxMinor, 0) - fresh.reduce((t, d) => t + d.totalMinor + d.taxMinor, 0),
+        alreadyImportedTaxMinor: data.reduce((t, d) => t + d.taxMinor, 0) - fresh.reduce((t, d) => t + d.taxMinor, 0),
       },
       failures,
+      ...(data.length > fresh.length
+        ? { notes: [`${data.length - fresh.length} sales lines were already in Ample POS from an earlier import and were skipped.`] }
+        : {}),
     };
   }
 

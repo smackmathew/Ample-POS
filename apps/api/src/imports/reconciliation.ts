@@ -85,9 +85,18 @@ export class ImportReconciliation {
 
   async report() {
     const b = schema.importBatches;
-    const batches = await this.db.tx.select().from(b).where(eq(b.status, 'committed')).orderBy(b.committedAt);
+    // A file imported again (the Assistant run a second time) replaces its earlier import in
+    // the report. Each import's rows are loaded one at a time: a migration can be dozens of
+    // imports of 20,000 rows, too much to hold at once.
+    const list = await this.db.tx.select({ id: b.id, kind: b.kind, fileName: b.fileName }).from(b).where(eq(b.status, 'committed')).orderBy(b.committedAt);
+    const latest = new Map<string, string>();
+    for (const x of list) latest.set(`${x.kind}|${x.fileName}`, x.id);
     const imports: ImportReport[] = [];
-    for (const batch of batches) imports.push(await this.forBatch(batch));
+    for (const x of list) {
+      if (latest.get(`${x.kind}|${x.fileName}`) !== x.id) continue;
+      const [batch] = await this.db.tx.select().from(b).where(eq(b.id, x.id));
+      imports.push(await this.forBatch(batch!));
+    }
     const [signoff] = await this.db.tx
       .select({
         id: schema.migrationSignoffs.id,
@@ -395,6 +404,28 @@ export class ImportReconciliation {
       })
       .from(h)
       .where(and(eq(h.batchId, batch.id)));
+    // Lines skipped on import because they were already in Ample POS count as there.
+    const stat = (k: string) => Number((batch.stats as Record<string, unknown>)[k] ?? 0);
+    if (ample) {
+      ample.lines += stat('alreadyImported');
+      ample.total += stat('alreadyImportedMinor');
+      ample.tax += stat('alreadyImportedTaxMinor');
+      // Receipts: the file's receipts found at this location, whichever import brought them.
+      const named = [...new Set(rows.flatMap((r) => (r.data.receipt ? [r.data.receipt] : [])))];
+      let found = 0;
+      for (let i = 0; i < named.length; i += 1000) {
+        const [n] = await this.db.tx
+          .select({ n: sql<number>`count(distinct ${h.receipt})`.mapWith(Number) })
+          .from(h)
+          .where(and(eq(h.locationId, batch.locationId!), inArray(h.receipt, named.slice(i, i + 1000))));
+        found += n?.n ?? 0;
+      }
+      const [unnamed] = await this.db.tx
+        .select({ n: sql<number>`count(*)`.mapWith(Number) })
+        .from(h)
+        .where(and(eq(h.batchId, batch.id), sql`${h.receipt} is null`));
+      ample.receipts = found + (unnamed?.n ?? 0);
+    }
     const receipts = new Set(rows.map((r, i) => r.data.receipt ?? `line-${i}`)).size;
     const total = rows.reduce((t, r) => t + r.data.totalMinor + r.data.taxMinor, 0);
     const tax = rows.reduce((t, r) => t + r.data.taxMinor, 0);
