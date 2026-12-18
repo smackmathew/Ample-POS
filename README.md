@@ -575,10 +575,15 @@ Reader:
   back from Helcim. A decline or a cancel on the reader ends the payment. If a
   card is approved after the cashier canceled, it goes back on the sale while
   the sale still needs it; otherwise the payment is flagged to refund in Helcim.
-- **Refunds:** credit cards are refunded through Helcim's Payment API. Helcim
-  only refunds Interac debit on the reader with the customer's card, so Ample
-  POS says so and the cashier gives cash or store credit, or refunds it on the
-  reader.
+- **Refunds:** credit cards are refunded through Helcim's Payment API.
+  Helcim only refunds Interac debit on a reader with the customer's card, so
+  a refund that goes back to debit asks for the reader first. The sale page
+  sends the amount to the reader, waits for the card, and once Helcim
+  confirms the money went back, records the refund. Nothing is recorded
+  until then. If the card goes in after the cashier stopped waiting, the
+  money is still found, and the sale page asks to record it. Helcim's refund
+  carries no reference to the sale, so it's matched by the card and the
+  amount. Helcim may refuse a debit refund until the day's batch is closed.
 - Both registers take Helcim cards. Nothing connects to the tablet: the server
   puts the amount on the reader, and the register checks every couple of
   seconds until the customer pays, the card is declined or the cashier

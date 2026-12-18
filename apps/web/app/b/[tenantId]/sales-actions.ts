@@ -181,28 +181,65 @@ export async function closeRegister(tenantId: string, sessionId: string, _: Acti
   redirect(`/b/${tenantId}/sales?closed=${sessionId}`);
 }
 
-export async function refundSale(tenantId: string, saleId: string, refundId: string, _: ActionState, form: FormData): Promise<ActionState> {
-  const lines = [...form.entries()]
-    .filter(([k]) => k.startsWith('qty:'))
-    .map(([k, v]) => ({ saleLineId: k.slice(4), quantity: Number(v) }))
-    .filter((l) => Number.isInteger(l.quantity) && l.quantity > 0);
-  if (!lines.length) return { error: 'Choose at least one item to refund' };
-  return attempt(async () => {
+export interface RefundRequest {
+  id: string;
+  lines: { saleLineId: string; quantity: number }[];
+  restock: boolean;
+  reason?: string;
+}
+
+/**
+ * Records a refund. Interac debit on a Helcim reader answers with what has to
+ * go back on the reader first (`onReader`); once it has, the same request
+ * goes through.
+ */
+export async function submitRefund(
+  tenantId: string,
+  saleId: string,
+  refund: RefundRequest,
+): Promise<{ ok: true } | { ok: false; error: string; onReader?: { paymentId: string; amountMinor: number } }> {
+  if (!refund.lines.length) return { ok: false, error: 'Choose at least one item to refund' };
+  try {
     const current = await api<{ session: { id: string } | null }>('/registers/sessions/current', { tenantId });
-    await api(`/sales/${saleId}/refunds`, {
-      tenantId,
-      method: 'POST',
-      body: {
-        id: refundId,
-        lines,
-        restock: form.get('restock') === 'on',
-        reason: String(form.get('reason') ?? '').trim() || undefined,
-        registerSessionId: current.session?.id,
-      },
-    });
+    await api(`/sales/${saleId}/refunds`, { tenantId, method: 'POST', body: { ...refund, registerSessionId: current.session?.id } });
     revalidatePath(`/b/${tenantId}/sales/${saleId}`);
-    return { ok: 'Refund recorded' };
-  });
+    return { ok: true };
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    const body = err.body as { code?: string; paymentId?: string; amountMinor?: number } | undefined;
+    const onReader =
+      body?.code === 'refund_on_reader' && body.paymentId && body.amountMinor ? { paymentId: body.paymentId, amountMinor: body.amountMinor } : undefined;
+    return { ok: false, error: err.message, onReader };
+  }
+}
+
+export interface ReaderRefund {
+  id: string;
+  paymentId: string;
+  amountMinor: number;
+  readerCode: string;
+  status: 'pending' | 'succeeded' | 'failed';
+  error: string | null;
+  recorded: boolean;
+}
+
+/** Puts an Interac debit refund on the card reader. A store with several readers answers with the readers to choose from. */
+export async function startReaderRefund(
+  tenantId: string,
+  saleId: string,
+  input: { id: string; paymentId: string; amountMinor: number; readerId?: string },
+): Promise<Result<ReaderRefund> & { readers?: CardReaderChoice[] }> {
+  try {
+    return { ok: true, data: await api<ReaderRefund>(`/sales/${saleId}/reader-refunds`, { tenantId, method: 'POST', body: input }) };
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    const body = err.body as { code?: string; readers?: CardReaderChoice[] } | undefined;
+    return { ok: false, error: err.message, readers: body?.code === 'choose_card_reader' ? body.readers : undefined };
+  }
+}
+
+export async function readerRefundStep(tenantId: string, saleId: string, id: string, step: 'sync' | 'cancel'): Promise<Result<ReaderRefund>> {
+  return call(() => api<ReaderRefund>(`/sales/${saleId}/reader-refunds/${id}/${step}`, { tenantId, method: 'POST' }));
 }
 
 export async function emailReceipt(tenantId: string, saleId: string, _: ActionState, form: FormData): Promise<ActionState> {

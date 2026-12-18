@@ -64,6 +64,8 @@ const refundBody = z.object({
   registerSessionId: uuid.optional(),
 });
 
+const readerRefundBody = z.object({ id: uuid, paymentId: uuid, amountMinor: z.number().int().min(1), readerId: uuid.optional() });
+
 const salesQuery = z.object({
   before: z.string().datetime().optional(),
   status: z.enum(['open', 'completed', 'voided']).optional(),
@@ -240,5 +242,30 @@ export class SalesController {
   @Post(':id/refunds')
   refund(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(refundBody)) body: z.infer<typeof refundBody>) {
     return this.sales.refund(id, body);
+  }
+
+  /** Interac debit on Helcim: refund on the card reader first, then record the refund. */
+  @RequirePermission('pos.refund')
+  @Post(':id/reader-refunds')
+  startReaderRefund(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(readerRefundBody)) body: z.infer<typeof readerRefundBody>) {
+    return this.sales.startReaderRefund(id, body);
+  }
+
+  @RequirePermission('pos.refund')
+  @Get(':id/reader-refunds')
+  async readerRefunds(@Param('id', ParseUUIDPipe) id: string) {
+    return { readerRefunds: await this.sales.unrecordedReaderRefunds(id) };
+  }
+
+  @RequirePermission('pos.refund')
+  @Post(':id/reader-refunds/:refundId/sync')
+  syncReaderRefund(@Param('id', ParseUUIDPipe) id: string, @Param('refundId', ParseUUIDPipe) refundId: string) {
+    return this.sales.syncReaderRefund(id, refundId);
+  }
+
+  @RequirePermission('pos.refund')
+  @Post(':id/reader-refunds/:refundId/cancel')
+  cancelReaderRefund(@Param('id', ParseUUIDPipe) id: string, @Param('refundId', ParseUUIDPipe) refundId: string) {
+    return this.sales.cancelReaderRefund(id, refundId);
   }
 }

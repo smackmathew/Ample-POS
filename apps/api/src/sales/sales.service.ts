@@ -12,7 +12,7 @@ import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { CardProviders } from '../payments/card-providers';
 import { planSettings } from '../core/plan-settings';
 import { ProviderUnavailableError, type ProviderPayment } from '../payments/provider';
-import { CardReaderError, HelcimApiError } from '../payments/helcim.provider';
+import { CardReaderError, HelcimApiError, HelcimCardProvider } from '../payments/helcim.provider';
 import { SimulatedCardProvider } from '../payments/simulated.provider';
 import { allocateProportionally, allocateRefund, customerDiscount, priceLine, refundAmountForLine, sumPrices } from './pricing';
 
@@ -952,6 +952,32 @@ export class SalesService {
       registerSessionId = session.id;
     }
 
+    // Interac debit on Helcim goes back on the reader first (startReaderRefund), and this refund records that money.
+    // Checked before any card is refunded, so nothing goes back to a card unless the whole refund can be recorded.
+    const onReader = new Map<string, typeof schema.cardReaderRefunds.$inferSelect>();
+    for (const a of allocation.filter((a) => a.method === 'card')) {
+      const payment = current.payments.find((p) => p.id === a.paymentId)!;
+      if (payment.provider !== 'helcim') continue;
+      const provider = await this.cards.forPayment(payment);
+      if (!(provider instanceof HelcimCardProvider) || !(await this.callProvider(() => provider.debitPurchase(payment.providerRef!)))) continue;
+      const r = schema.cardReaderRefunds;
+      const [ready] = await this.db.tx
+        .select()
+        .from(r)
+        .where(and(eq(r.paymentId, a.paymentId), eq(r.status, 'succeeded'), isNull(r.refundId), eq(r.amountMinor, a.amountMinor)))
+        .limit(1)
+        .for('update');
+      if (!ready) {
+        throw new ConflictException({
+          code: 'refund_on_reader',
+          message: `${(a.amountMinor / 100).toFixed(2)} goes back to the customer’s Interac debit card on the card reader. Refund it on the reader first.`,
+          paymentId: a.paymentId,
+          amountMinor: a.amountMinor,
+        });
+      }
+      onReader.set(a.paymentId, ready);
+    }
+
     await this.db.tx.insert(schema.refunds).values({
       id: input.id,
       tenantId: sale.tenantId,
@@ -1027,10 +1053,23 @@ export class SalesService {
         continue;
       }
       const payment = current.payments.find((p) => p.id === a.paymentId)!;
+      const provider = await this.cards.forPayment(payment);
+      const ready = onReader.get(a.paymentId);
+      if (ready) {
+        const r = schema.cardReaderRefunds;
+        await this.db.tx.update(r).set({ refundId: input.id, updatedAt: new Date() }).where(eq(r.id, ready.id));
+        await this.db.tx.insert(schema.refundPayments).values({
+          refundId: input.id,
+          tenantId: sale.tenantId,
+          paymentId: a.paymentId,
+          amountMinor: a.amountMinor,
+          status: 'succeeded',
+          providerRef: ready.providerRef,
+        });
+        continue;
+      }
       const result = await this.callProvider(() =>
-        this.cards
-          .forPayment(payment)
-          .then((p) => p.refund({ ref: payment.providerRef!, amountMinor: a.amountMinor, idempotencyKey: `${input.id}:${a.paymentId}` })),
+        provider.refund({ ref: payment.providerRef!, amountMinor: a.amountMinor, idempotencyKey: `${input.id}:${a.paymentId}` }),
       );
       if (result.status === 'failed') {
         // Nothing has been recorded yet (the transaction rolls back), so the refund can be retried or done another way.
@@ -1069,6 +1108,155 @@ export class SalesService {
     // Refunded spending stops counting toward points.
     await this.loyalty.syncEarned(sale, await this.refundedMinor(saleId));
     return this.getSale(saleId);
+  }
+
+  // Interac debit refunds on a Helcim reader -----------------------------------
+
+  /**
+   * Puts an Interac debit refund on a Helcim reader. Helcim refunds debit only
+   * with the customer's card, so the money goes back first; once Helcim
+   * confirms it, the sale's refund (same lines, same id) records it.
+   */
+  async startReaderRefund(saleId: string, input: { id: string; paymentId: string; amountMinor: number; readerId?: string }) {
+    const r = schema.cardReaderRefunds;
+    const [existing] = await this.db.tx.select().from(r).where(eq(r.id, input.id));
+    if (existing) {
+      if (existing.saleId !== saleId) throw new ConflictException('Refund id already used for another sale');
+      return this.readerRefundView(existing);
+    }
+    const sale = await this.lockSale(saleId);
+    if (sale.status !== 'completed') throw new ConflictException('Only completed sales can be refunded');
+    const payment = await this.findPayment(saleId, input.paymentId);
+    if (payment.method !== 'card' || payment.status !== 'succeeded' || payment.provider !== 'helcim') {
+      throw new BadRequestException('Only Helcim card payments are refunded on a card reader');
+    }
+    const [{ used }] = (await this.db.tx
+      .select({ used: sql<number>`coalesce(sum(${schema.refundPayments.amountMinor}), 0)`.mapWith(Number) })
+      .from(schema.refundPayments)
+      .where(and(eq(schema.refundPayments.paymentId, payment.id), inArray(schema.refundPayments.status, ['pending', 'succeeded'])))) as [{ used: number }];
+    // Money already back on the card but not yet recorded counts too.
+    const [{ waiting }] = (await this.db.tx
+      .select({ waiting: sql<number>`coalesce(sum(${r.amountMinor}), 0)`.mapWith(Number) })
+      .from(r)
+      .where(and(eq(r.paymentId, payment.id), isNull(r.refundId), inArray(r.status, ['pending', 'succeeded'])))) as [{ waiting: number }];
+    if (input.amountMinor > payment.amountMinor - used - waiting) {
+      throw new ConflictException(
+        waiting > 0
+          ? 'A refund on the reader for this payment is already waiting to be recorded. Finish that refund first.'
+          : 'That’s more than is left to refund on this payment',
+      );
+    }
+    const provider = await this.cards.forPayment(payment);
+    if (!(provider instanceof HelcimCardProvider)) throw new BadRequestException('Only Helcim card payments are refunded on a card reader');
+    const original = await this.callProvider(() => provider.debitPurchase(payment.providerRef!));
+    if (!original) throw new ConflictException('This payment wasn’t Interac debit, so it’s refunded to the card without the reader');
+    const readerCode = await this.readerFor(sale.locationId, input.readerId);
+    if (!readerCode) throw new ConflictException({ code: 'card_reader', message: 'Add a card reader in Card payments to refund Interac debit' });
+    await this.callProvider(() => provider.startReaderRefund(readerCode, original, input.amountMinor));
+    const [row] = await this.db.tx
+      .insert(r)
+      .values({
+        id: input.id,
+        tenantId: sale.tenantId,
+        saleId,
+        paymentId: payment.id,
+        amountMinor: input.amountMinor,
+        readerCode,
+        originalTransactionId: original.transactionId,
+        cardNumber: original.cardNumber ?? null,
+        createdBy: currentUserId(),
+      })
+      .returning();
+    await this.events.audit(
+      'payments.reader_refund_started',
+      { type: 'sale', id: saleId },
+      { paymentId: payment.id, amountMinor: input.amountMinor, readerCode },
+    );
+    return this.readerRefundView(row!);
+  }
+
+  /** Asks Helcim whether the customer's card took the refund. A canceled attempt is checked too, in case the card went in anyway. */
+  async syncReaderRefund(saleId: string, id: string) {
+    const r = schema.cardReaderRefunds;
+    const [row] = await this.db.tx
+      .select()
+      .from(r)
+      .where(and(eq(r.id, id), eq(r.saleId, saleId)))
+      .for('update');
+    if (!row) throw new NotFoundException('Refund not found');
+    if (row.status === 'succeeded' || row.providerRef) return this.readerRefundView(row);
+    const [payment] = await this.db.tx.select().from(schema.payments).where(eq(schema.payments.id, row.paymentId));
+    const provider = await this.cards.forPayment(payment!);
+    if (!(provider instanceof HelcimCardProvider)) return this.readerRefundView(row);
+    const claimed = await this.db.tx
+      .select({ ref: r.providerRef })
+      .from(r)
+      .where(and(sql`${r.providerRef} is not null`, sql`${r.createdAt} > now() - interval '30 days'`));
+    const state = await this.callProvider(() =>
+      provider.readerRefundState({
+        invoiceNumber: payment!.providerRef!,
+        originalTransactionId: row.originalTransactionId,
+        cardNumber: row.cardNumber,
+        amountMinor: row.amountMinor,
+        startedAt: row.createdAt,
+        claimed: new Set(claimed.map((c) => c.ref!)),
+      }),
+    );
+    if (state.status === 'pending') return this.readerRefundView(row);
+    const [updated] = await this.db.tx
+      .update(r)
+      .set({ status: state.status, providerRef: state.ref, error: state.error, updatedAt: new Date() })
+      .where(eq(r.id, row.id))
+      .returning();
+    if (state.status === 'succeeded' && row.status === 'failed') {
+      await this.events.audit('payments.reader_refund_late', { type: 'sale', id: saleId }, { paymentId: row.paymentId, amountMinor: row.amountMinor });
+    }
+    return this.readerRefundView(updated!);
+  }
+
+  /** Stops waiting for the customer's card. Helcim can't take it off the reader, so a later check still picks up a refund that went through. */
+  async cancelReaderRefund(saleId: string, id: string) {
+    const r = schema.cardReaderRefunds;
+    const [row] = await this.db.tx
+      .update(r)
+      .set({ status: 'failed', error: 'Canceled', updatedAt: new Date() })
+      .where(and(eq(r.id, id), eq(r.saleId, saleId), eq(r.status, 'pending')))
+      .returning();
+    if (row) return this.readerRefundView(row);
+    return this.syncReaderRefund(saleId, id);
+  }
+
+  /** Webhook: Helcim reported a refund for this payment; check the attempts still waiting. */
+  async syncReaderRefundsFor(paymentId: string) {
+    const r = schema.cardReaderRefunds;
+    const waiting = await this.db.tx
+      .select({ id: r.id, saleId: r.saleId })
+      .from(r)
+      .where(and(eq(r.paymentId, paymentId), eq(r.status, 'pending')));
+    for (const w of waiting) await this.syncReaderRefund(w.saleId, w.id);
+  }
+
+  /** Reader refunds that went through but no sale refund has recorded yet: the sale page offers to record them. */
+  async unrecordedReaderRefunds(saleId: string) {
+    const r = schema.cardReaderRefunds;
+    const rows = await this.db.tx
+      .select()
+      .from(r)
+      .where(and(eq(r.saleId, saleId), eq(r.status, 'succeeded'), isNull(r.refundId)));
+    return rows.map((row) => this.readerRefundView(row));
+  }
+
+  private readerRefundView(row: typeof schema.cardReaderRefunds.$inferSelect) {
+    return {
+      id: row.id,
+      paymentId: row.paymentId,
+      amountMinor: row.amountMinor,
+      readerCode: row.readerCode,
+      status: row.status,
+      error: row.error,
+      recorded: Boolean(row.refundId),
+      createdAt: row.createdAt,
+    };
   }
 
   // Loyalty rewards -----------------------------------------------------------
