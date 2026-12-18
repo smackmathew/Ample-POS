@@ -125,7 +125,7 @@ export class HelcimCardProvider implements CardPaymentProvider {
       return {
         ref: '',
         status: 'failed',
-        error: 'Interac debit is refunded on the card reader with the customer’s card. Refund it from the Helcim reader, or give cash or store credit instead',
+        error: 'Interac debit is refunded on the card reader with the customer’s card',
       };
     }
     try {
@@ -171,7 +171,52 @@ export class HelcimCardProvider implements CardPaymentProvider {
     return { ref: invoiceNumber, status: 'pending', clientSecret: null, error: null };
   }
 
-  private async toReader(code: string, action: 'purchase', body: Record<string, unknown>) {
+  /** The approved purchase behind a payment if it was Interac debit, which Helcim refunds only on a reader. */
+  async debitPurchase(invoiceNumber: string): Promise<HelcimTransaction | null> {
+    const paid = (await this.transactions(invoiceNumber)).find((t) => t.status === 'APPROVED' && t.type === 'purchase');
+    return paid?.cardType === 'DB' ? paid : null;
+  }
+
+  /** Puts an Interac debit refund on the reader; the customer taps or inserts the card they paid with. */
+  async startReaderRefund(readerCode: string, original: HelcimTransaction, amountMinor: number): Promise<void> {
+    await this.toReader(readerCode, 'refund', { transactionAmount: dollars(amountMinor), originalTransactionId: original.transactionId });
+  }
+
+  /**
+   * What happened to a refund put on a reader. Helcim's refund request takes
+   * no reference of ours, so the refund transaction is found by what it must
+   * share with the purchase: the invoice number or the card, the amount, a
+   * later transaction id, and not already claimed by another refund.
+   */
+  async readerRefundState(a: {
+    invoiceNumber: string;
+    originalTransactionId: number;
+    cardNumber: string | null;
+    amountMinor: number;
+    startedAt: Date;
+    claimed: Set<string>;
+  }): Promise<{ status: 'pending' | 'succeeded' | 'failed'; ref: string | null; error: string | null }> {
+    const fits = (t: HelcimTransaction) =>
+      t.type === 'refund' &&
+      t.transactionId > a.originalTransactionId &&
+      !a.claimed.has(String(t.transactionId)) &&
+      Math.round(Number(t.amount) * 100) === a.amountMinor &&
+      (t.invoiceNumber === a.invoiceNumber || (!!a.cardNumber && t.cardNumber === a.cardNumber));
+    let found = (await this.transactions(a.invoiceNumber)).filter(fits);
+    if (!found.length) {
+      // Helcim's dates are in Mountain Time: start a day early.
+      const from = new Date(a.startedAt.getTime() - 86_400_000).toISOString().slice(0, 10);
+      const recent = await this.request<HelcimTransaction[]>('GET', `/card-transactions?dateFrom=${from}&limit=100`);
+      found = (Array.isArray(recent) ? recent : []).filter(fits);
+    }
+    const t = found.sort((x, y) => x.transactionId - y.transactionId)[0];
+    if (!t) return { status: 'pending', ref: null, error: null };
+    return t.status === 'APPROVED'
+      ? { status: 'succeeded', ref: String(t.transactionId), error: null }
+      : { status: 'failed', ref: String(t.transactionId), error: 'The refund was declined on the card reader' };
+  }
+
+  private async toReader(code: string, action: 'purchase' | 'refund', body: Record<string, unknown>) {
     try {
       await this.request('POST', `/devices/${encodeURIComponent(code)}/payment/${action}`, { body });
     } catch (err) {

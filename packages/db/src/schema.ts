@@ -805,6 +805,27 @@ export const cardReaders = pgTable('card_readers', {
   createdAt: createdAt(),
 });
 
+/** Interac debit refunds on a Helcim reader: the money goes back first, then a sale refund uses it. */
+export const cardReaderRefunds = pgTable('card_reader_refunds', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull(),
+  saleId: uuid('sale_id').notNull(),
+  paymentId: uuid('payment_id').notNull(),
+  amountMinor: money('amount_minor').notNull(),
+  readerCode: text('reader_code').notNull(),
+  originalTransactionId: bigint('original_transaction_id', { mode: 'number' }).notNull(),
+  cardNumber: text('card_number'),
+  status: text('status', { enum: ['pending', 'succeeded', 'failed'] })
+    .notNull()
+    .default('pending'),
+  error: text('error'),
+  providerRef: text('provider_ref'),
+  refundId: uuid('refund_id'),
+  createdBy: uuid('created_by'),
+  createdAt: createdAt(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const platformPlans = pgTable('platform_plans', {
   planId: text('plan_id').primaryKey(),
   baseMinor: money('base_minor'),

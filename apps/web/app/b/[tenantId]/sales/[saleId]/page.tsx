@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
@@ -6,7 +5,8 @@ import { formatMoney } from '@/lib/money';
 import { formatPercent } from '@/lib/pricing';
 import { formatDate, formatDateTime, zoneFinder } from '@/lib/time';
 import { can, PAYMENT_METHOD_LABELS, type CurrentTenant, type Location, type Sale } from '@/lib/types';
-import { emailReceipt, refundSale } from '../../sales-actions';
+import { emailReceipt, type ReaderRefund } from '../../sales-actions';
+import { RefundForm } from './refund-form';
 import { SaleCustomer } from './sale-customer';
 
 export default async function SalePage({ params }: { params: Promise<{ tenantId: string; saleId: string }> }) {
@@ -21,6 +21,11 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
   const refundable = sale.lines.filter((l) => l.quantity > l.refundedQuantity);
   const customersOn = current.enabledModules.includes('customers') && can(current.membership.permissions, 'customers.use');
   const canRefund = sale.status === 'completed' && refundable.length > 0 && can(current.membership.permissions, 'pos.refund');
+  // Debit money already back on the card (Helcim reader) that no refund records yet.
+  const unrecorded =
+    canRefund && sale.payments.some((p) => p.provider === 'helcim')
+      ? (await api<{ readerRefunds: ReaderRefund[] }>(`/sales/${saleId}/reader-refunds`, { tenantId })).readerRefunds
+      : [];
 
   return (
     <div className="max-w-3xl space-y-6">
@@ -129,25 +134,20 @@ export default async function SalePage({ params }: { params: Promise<{ tenantId:
         </section>
       )}
 
+      {unrecorded.length > 0 && (
+        <section className="card border-amber-200 bg-amber-50 text-sm">
+          {money(unrecorded.reduce((t, r) => t + r.amountMinor, 0))} went back to the customer’s Interac debit card on the reader but no refund records it yet.
+          Refund the same items below to record it.
+        </section>
+      )}
+
       {canRefund && (
-        <ActionForm action={refundSale.bind(null, tenantId, sale.id, randomUUID())} className="card space-y-3">
-          <h2 className="font-medium">Refund items</h2>
-          {refundable.map((l) => (
-            <label key={l.id} className="flex items-center justify-between gap-3 text-sm">
-              <span>{l.description}</span>
-              <span className="flex items-center gap-2 text-stone-500">
-                <input type="number" name={`qty:${l.id}`} min={0} max={l.quantity - l.refundedQuantity} defaultValue={0} className="input w-20" />
-                of {l.quantity - l.refundedQuantity}
-              </span>
-            </label>
-          ))}
-          <input name="reason" placeholder="Reason (optional)" className="input" />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="restock" defaultChecked /> Put items back in stock
-          </label>
-          <p className="text-xs text-stone-500">Card payments are refunded to the card. Cash is paid from your open register.</p>
-          <button className="btn">Refund</button>
-        </ActionForm>
+        <RefundForm
+          tenantId={tenantId}
+          saleId={sale.id}
+          currency={sale.currency}
+          lines={refundable.map((l) => ({ id: l.id, description: l.description, remaining: l.quantity - l.refundedQuantity }))}
+        />
       )}
     </div>
   );

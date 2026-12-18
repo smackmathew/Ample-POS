@@ -126,14 +126,21 @@ export class WebhooksController {
       if (!event) throw new BadRequestException('Invalid signature');
       let invoiceNumber: unknown = null;
       let kind: 'transaction' | 'reader_canceled' = 'transaction';
+      let isRefund = false;
       if (event.type === 'cardTransaction' && (typeof event.id === 'string' || typeof event.id === 'number')) {
-        invoiceNumber = (await this.cards.helcim(m).transaction(event.id)).invoiceNumber;
+        const t = await this.cards.helcim(m).transaction(event.id);
+        invoiceNumber = t.invoiceNumber;
+        isRefund = t.type === 'refund';
       } else if (event.type === 'terminalCancel') {
         invoiceNumber = (event.data as { invoiceNumber?: unknown } | undefined)?.invoiceNumber;
         kind = 'reader_canceled';
       }
       // Only payments Ample put on a reader carry our payment id; anything else (sales rung up in Helcim) is ignored.
-      if (typeof invoiceNumber === 'string' && UUID.test(invoiceNumber)) await this.sales.syncHelcim(invoiceNumber, kind);
+      if (typeof invoiceNumber === 'string' && UUID.test(invoiceNumber)) {
+        // A debit refund on the reader: check the refunds waiting for the customer's card.
+        if (isRefund) await this.sales.syncReaderRefundsFor(invoiceNumber);
+        else await this.sales.syncHelcim(invoiceNumber, kind);
+      }
       return { received: true };
     });
   }

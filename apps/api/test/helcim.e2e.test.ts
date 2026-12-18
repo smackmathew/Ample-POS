@@ -20,6 +20,8 @@ function fakeHelcim() {
   const busy = new Set<string>();
   /** What's showing on each reader: amount (dollars) and invoice number. */
   const onReader = new Map<string, { amount: number; invoiceNumber: string }>();
+  /** Debit refunds waiting on a reader for the customer's card. */
+  const refundOnReader = new Map<string, { amount: number; originalTransactionId: number }>();
   const transactions: HelcimTransaction[] = [];
   let n = 1000;
   const json = (body: unknown, status = 200) => new Response(body === null ? '' : JSON.stringify(body), { status });
@@ -50,6 +52,14 @@ function fakeHelcim() {
       if (!devices.has(code)) return json({ errors: ['Device not found'] }, 404);
       if (busy.has(code)) return json({ errors: ['Device not listening'] }, 409);
       onReader.set(code, { amount: Number(body!.transactionAmount), invoiceNumber: String(body!.invoiceNumber) });
+      return json(null, 202);
+    }
+    const refund = /^\/devices\/([^/]+)\/payment\/refund$/.exec(path);
+    if (refund) {
+      const code = refund[1]!;
+      if (!devices.has(code)) return json({ errors: ['Device not found'] }, 404);
+      if (busy.has(code)) return json({ errors: ['Device not listening'] }, 409);
+      refundOnReader.set(code, { amount: Number(body!.transactionAmount), originalTransactionId: Number(body!.originalTransactionId) });
       return json(null, 202);
     }
     if (path === '/card-transactions') {
@@ -86,7 +96,22 @@ function fakeHelcim() {
     transactions.push(t);
     return t.transactionId;
   };
-  return { calls, devices, busy, onReader, transactions, impl, present };
+  /** The customer's debit card on the reader for a refund. Helcim's refund carries the card, not our invoice number. */
+  const presentRefund = (code: string, outcome: 'APPROVED' | 'DECLINED') => {
+    const r = refundOnReader.get(code)!;
+    refundOnReader.delete(code);
+    const original = transactions.find((t) => t.transactionId === r.originalTransactionId)!;
+    transactions.push({
+      transactionId: ++n,
+      status: outcome,
+      type: 'refund',
+      amount: r.amount,
+      currency: 'USD',
+      cardType: 'DB',
+      cardNumber: original.cardNumber,
+    });
+  };
+  return { calls, devices, busy, onReader, refundOnReader, transactions, impl, present, presentRefund };
 }
 
 const secretsKey = randomBytes(32).toString('base64');
@@ -250,21 +275,68 @@ describe('Helcim card payments', () => {
     });
   });
 
-  it('refuses to refund Interac debit through the API', async () => {
+  it('refunds Interac debit on the reader before recording the refund', async () => {
     const { owner, location, sale } = await shop();
     await owner.put('/payments/merchant/helcim', { apiToken: TOKEN }).expect(200);
     await owner.post('/payments/card-readers', { code: 'AB12', name: 'Counter', locationId: location.id }).expect(201);
     const s = await sale();
-    const id = randomUUID();
-    await owner.post(`/sales/${s.id}/payments`, { id, method: 'card' }).expect(201);
+    const paymentId = randomUUID();
+    await owner.post(`/sales/${s.id}/payments`, { id: paymentId, method: 'card' }).expect(201);
     helcim.present('AB12', 'APPROVED', 'DB');
     // No webhook set up: the register's check finds it.
-    const paid = (await owner.post(`/sales/${s.id}/payments/${id}/sync`, {}).expect(201)).body;
+    const paid = (await owner.post(`/sales/${s.id}/payments/${paymentId}/sync`, {}).expect(201)).body;
     expect(paid.status).toBe('completed');
-    const refunds = helcim.calls.filter((c) => c.path === '/payment/refund').length;
-    const res = await owner.post(`/sales/${s.id}/refunds`, { id: randomUUID(), lines: [{ saleLineId: paid.lines[0].id, quantity: 1 }], restock: false });
-    expect(JSON.stringify(res.body)).toMatch(/Interac debit/);
-    expect(helcim.calls.filter((c) => c.path === '/payment/refund').length).toBe(refunds);
+
+    // The refund asks for the reader first, and records nothing.
+    const creditRefunds = helcim.calls.filter((c) => c.path === '/payment/refund').length;
+    const refundId = randomUUID();
+    const body = { id: refundId, lines: [{ saleLineId: paid.lines[0].id, quantity: 1 }], restock: false };
+    const ask = await owner.post(`/sales/${s.id}/refunds`, body).expect(409);
+    expect(ask.body).toMatchObject({ code: 'refund_on_reader', paymentId, amountMinor: 2599 });
+    expect(helcim.calls.filter((c) => c.path === '/payment/refund')).toHaveLength(creditRefunds);
+    expect((await owner.get(`/sales/${s.id}`).expect(200)).body.refunds).toHaveLength(0);
+
+    // Declined on the reader: try again.
+    const first = randomUUID();
+    let attempt = (await owner.post(`/sales/${s.id}/reader-refunds`, { id: first, paymentId, amountMinor: 2599 }).expect(201)).body;
+    expect(attempt).toMatchObject({ status: 'pending', readerCode: 'AB12' });
+    expect(helcim.refundOnReader.get('AB12')).toMatchObject({ amount: 25.99 });
+    await owner.post(`/sales/${s.id}/reader-refunds`, { id: randomUUID(), paymentId, amountMinor: 2599 }).expect(409);
+    expect((await owner.post(`/sales/${s.id}/reader-refunds/${first}/sync`, {}).expect(201)).body.status).toBe('pending');
+    helcim.presentRefund('AB12', 'DECLINED');
+    attempt = (await owner.post(`/sales/${s.id}/reader-refunds/${first}/sync`, {}).expect(201)).body;
+    expect(attempt).toMatchObject({ status: 'failed', error: 'The refund was declined on the card reader' });
+
+    const second = randomUUID();
+    await owner.post(`/sales/${s.id}/reader-refunds`, { id: second, paymentId, amountMinor: 2599 }).expect(201);
+    helcim.presentRefund('AB12', 'APPROVED');
+    attempt = (await owner.post(`/sales/${s.id}/reader-refunds/${second}/sync`, {}).expect(201)).body;
+    expect(attempt).toMatchObject({ status: 'succeeded', recorded: false });
+    expect((await owner.get(`/sales/${s.id}/reader-refunds`).expect(200)).body.readerRefunds).toHaveLength(1);
+
+    // Now the same refund goes through and uses that money.
+    const done = (await owner.post(`/sales/${s.id}/refunds`, body).expect(201)).body;
+    expect(done.refunds[0].payments[0]).toMatchObject({ paymentId, amountMinor: 2599, status: 'succeeded' });
+    expect((await owner.get(`/sales/${s.id}/reader-refunds`).expect(200)).body.readerRefunds).toHaveLength(0);
+    // Nothing left to refund on the reader.
+    await owner.post(`/sales/${s.id}/reader-refunds`, { id: randomUUID(), paymentId, amountMinor: 1 }).expect(409);
+  });
+
+  it('picks up a debit refund that went through after the cashier stopped waiting', async () => {
+    const { owner, location, sale } = await shop();
+    await owner.put('/payments/merchant/helcim', { apiToken: TOKEN }).expect(200);
+    await owner.post('/payments/card-readers', { code: 'CD34', name: 'Counter', locationId: location.id }).expect(201);
+    const s = await sale();
+    const paymentId = randomUUID();
+    await owner.post(`/sales/${s.id}/payments`, { id: paymentId, method: 'card' }).expect(201);
+    helcim.present('CD34', 'APPROVED', 'DB');
+    await owner.post(`/sales/${s.id}/payments/${paymentId}/sync`, {}).expect(201);
+
+    const id = randomUUID();
+    await owner.post(`/sales/${s.id}/reader-refunds`, { id, paymentId, amountMinor: 1000 }).expect(201);
+    expect((await owner.post(`/sales/${s.id}/reader-refunds/${id}/cancel`, {}).expect(201)).body).toMatchObject({ status: 'failed', error: 'Canceled' });
+    helcim.presentRefund('CD34', 'APPROVED');
+    expect((await owner.post(`/sales/${s.id}/reader-refunds/${id}/sync`, {}).expect(201)).body).toMatchObject({ status: 'succeeded' });
   });
 
   it('tells the tablet the server drives the reader, and uses the reader paired with that register', async () => {
