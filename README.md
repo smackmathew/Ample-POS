@@ -579,7 +579,11 @@ Reader:
   only refunds Interac debit on the reader with the customer's card, so Ample
   POS says so and the cashier gives cash or store credit, or refunds it on the
   reader.
-- The tablet register doesn't take Helcim cards yet; the web register does.
+- Both registers take Helcim cards. Nothing connects to the tablet: the server
+  puts the amount on the reader, and the register checks every couple of
+  seconds until the customer pays, the card is declined or the cashier
+  cancels. Pairing a reader with the tablet's register device (Card payments
+  page) means it never asks which reader.
 
 ## Super admin dashboard
 

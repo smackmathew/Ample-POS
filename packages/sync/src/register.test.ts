@@ -90,7 +90,16 @@ function fakeServer() {
       lastError: string | null;
     }[],
   };
-  const state = { processorOutcome: 'pending' as 'pending' | 'succeeded', declineMessage: null as string | null, dropSyncs: 0, calls: [] as string[] };
+  const state = {
+    processorOutcome: 'pending' as 'pending' | 'succeeded' | 'declined',
+    declineMessage: null as string | null,
+    dropSyncs: 0,
+    calls: [] as string[],
+    /** Helcim: the store has several readers and none was chosen. */
+    readers: null as { id: string; name: string; code: string }[] | null,
+    /** Helcim: syncs before the reader's answer arrives. */
+    syncsUntilAnswer: 0,
+  };
   const complete = () => {
     sale.paidMinor = sale.payments.filter((p) => p.status === 'succeeded').reduce((t, p) => t + p.amountMinor, 0);
     sale.pendingMinor = sale.payments.filter((p) => p.status === 'pending').reduce((t, p) => t + p.amountMinor, 0);
@@ -102,7 +111,10 @@ function fakeServer() {
     const path = new URL(url).pathname;
     state.calls.push(`${init?.method} ${path}`);
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (path === '/sales/sale-1' && init?.method !== 'POST') return json(sale);
     if (path === '/sales/sale-1/payments') {
+      if (state.readers && body.method === 'card' && !body.readerId)
+        return json({ code: 'choose_card_reader', message: 'Choose the card reader', readers: state.readers }, 409);
       let p = sale.payments.find((x) => x.id === body.id);
       if (!p) {
         p =
@@ -129,7 +141,14 @@ function fakeServer() {
         throw new TypeError('Network request failed');
       }
       const p = sale.payments.find((x) => x.id === m[1])!;
-      if (p.status === 'pending') {
+      if (m[2] === 'sync' && state.syncsUntilAnswer > 0) {
+        state.syncsUntilAnswer--;
+        return json(sale);
+      }
+      if (p.status === 'pending' && state.processorOutcome === 'declined') {
+        p.status = 'canceled';
+        p.lastError = 'The card was declined';
+      } else if (p.status === 'pending') {
         if (state.processorOutcome === 'succeeded') p.status = 'succeeded';
         else if (m[2] === 'cancel') p.status = 'canceled';
         p.lastError = state.declineMessage;
@@ -206,6 +225,46 @@ describe('Checkout card payments', () => {
     server.state.processorOutcome = 'succeeded';
     server.state.dropSyncs = 2;
     expect((await server.checkout.payCard('sale-1', reader({ status: 'approved' }))).status).toBe('paid');
+  });
+
+  it('waits for a server-driven reader (Helcim) until the customer pays', async () => {
+    const server = fakeServer();
+    server.state.processorOutcome = 'succeeded';
+    server.state.syncsUntilAnswer = 2;
+    const outcome = await server.checkout.payOnServerReader('sale-1', 'pay-9', { shouldStop: () => false, intervalMs: 1 });
+    expect(outcome).toMatchObject({ status: 'paid', sale: { status: 'completed' } });
+    expect(server.state.calls.filter((c) => c.endsWith('/sync'))).toHaveLength(3);
+  });
+
+  it('reports a decline on a server-driven reader as a released payment with the reason', async () => {
+    const server = fakeServer();
+    server.state.processorOutcome = 'declined';
+    const outcome = await server.checkout.payOnServerReader('sale-1', 'pay-9', { shouldStop: () => false, intervalMs: 1 });
+    expect(outcome).toMatchObject({ status: 'canceled', message: 'The card was declined' });
+  });
+
+  it('asks which reader when the store has several, then uses the one picked', async () => {
+    const server = fakeServer();
+    server.state.readers = [
+      { id: 'r1', name: 'Front', code: 'AB12' },
+      { id: 'r2', name: 'Back', code: 'CD34' },
+    ];
+    const ask = await server.checkout.payOnServerReader('sale-1', 'pay-9', { shouldStop: () => false, intervalMs: 1 });
+    expect(ask).toMatchObject({ status: 'choose_reader', readers: [{ id: 'r1' }, { id: 'r2' }] });
+    expect(server.sale.payments).toHaveLength(0);
+
+    server.state.processorOutcome = 'succeeded';
+    expect((await server.checkout.payOnServerReader('sale-1', 'pay-9', { readerId: 'r2', shouldStop: () => false, intervalMs: 1 })).status).toBe('paid');
+  });
+
+  it('cancels a server-driven reader payment when the cashier stops waiting', async () => {
+    const server = fakeServer();
+    server.state.syncsUntilAnswer = 100;
+    let polls = 0;
+    const outcome = await server.checkout.payOnServerReader('sale-1', 'pay-9', { shouldStop: () => ++polls > 3, intervalMs: 1 });
+    expect(outcome.status).toBe('canceled');
+    expect(server.sale.payments[0]!.status).toBe('canceled');
+    expect(server.state.calls.at(-1)).toBe('POST /sales/sale-1/payments/pay-9/cancel');
   });
 
   it('records cash and returns the change', async () => {

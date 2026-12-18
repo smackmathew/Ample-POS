@@ -132,7 +132,7 @@ describe('Helcim card payments', () => {
     const register = (await owner.post('/registers/sessions', { locationId: location.id, openingFloatMinor: 0 }).expect(201)).body;
     const sale = async () =>
       (await owner.post('/sales', { id: randomUUID(), registerSessionId: register.id, lines: [{ variantId: hammer.id, quantity: 1 }] }).expect(201)).body;
-    return { owner, location, sale };
+    return { owner, location, register, sale };
   }
 
   const hook = (tenantId: string, payload: unknown, secret = verifier) => {
@@ -265,6 +265,39 @@ describe('Helcim card payments', () => {
     const res = await owner.post(`/sales/${s.id}/refunds`, { id: randomUUID(), lines: [{ saleLineId: paid.lines[0].id, quantity: 1 }], restock: false });
     expect(JSON.stringify(res.body)).toMatch(/Interac debit/);
     expect(helcim.calls.filter((c) => c.path === '/payment/refund').length).toBe(refunds);
+  });
+
+  it('tells the tablet the server drives the reader, and uses the reader paired with that register', async () => {
+    const { owner, location, register } = await shop();
+    await owner.put('/payments/merchant/helcim', { apiToken: TOKEN, verifierToken: verifier }).expect(200);
+    // The plan allows one open register per store: this test uses the tablet's.
+    await owner.post(`/registers/sessions/${register.id}/close`, { countedCashMinor: 0 }).expect(201);
+    const cashier = await owner.invite(await Client.signIn(app), 'staff');
+    const { device, credential } = (await owner.post('/devices', { locationId: location.id, name: 'Front register', kind: 'register' }).expect(201)).body;
+    cashier.deviceCredential = credential;
+    expect((await cashier.get('/terminal/config').expect(200)).body).toEqual({
+      provider: 'helcim',
+      readers: 'server',
+      location: { ready: true, problem: null },
+    });
+
+    await owner.post('/payments/card-readers', { code: 'AB12', name: 'Back office', locationId: location.id }).expect(201);
+    await owner.post('/payments/card-readers', { code: 'CD34', name: 'Front', locationId: location.id, deviceId: device.id }).expect(201);
+    // A register can only have one reader.
+    const other = (await owner.post('/payments/card-readers', { code: 'EF56', name: 'Spare', locationId: location.id }).expect(201)).body;
+    await owner.patch(`/payments/card-readers/${other.id}`, { deviceId: device.id }).expect(409);
+
+    const hammer = (
+      await owner.post('/catalog/products', { name: 'Saw', variants: [{ priceMinor: 1000, sku: unique('S'), trackInventory: false }] }).expect(201)
+    ).body.variants[0];
+    const session = (await cashier.post('/registers/sessions', { locationId: location.id, openingFloatMinor: 0 }).expect(201)).body;
+    const s = (await cashier.post('/sales', { id: randomUUID(), registerSessionId: session.id, lines: [{ variantId: hammer.id, quantity: 1 }] }).expect(201))
+      .body;
+    const id = randomUUID();
+    await cashier.post(`/sales/${s.id}/payments`, { id, method: 'card' }).expect(201);
+    expect(helcim.onReader.get('CD34')).toMatchObject({ invoiceNumber: id });
+    helcim.present('CD34', 'APPROVED');
+    expect((await cashier.post(`/sales/${s.id}/payments/${id}/sync`, {}).expect(201)).body.status).toBe('completed');
   });
 
   it('opens a Helcim account through the partner link and switches on when Helcim approves it', async () => {

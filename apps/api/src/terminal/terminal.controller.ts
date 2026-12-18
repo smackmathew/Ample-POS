@@ -23,7 +23,7 @@ export class TerminalController {
     private readonly cards: CardProviders,
   ) {}
 
-  /** What the register should show: an SDK reader, or the simulated approve/decline buttons. */
+  /** What the register should show: an SDK reader, a server-driven reader (Helcim), or the simulated approve/decline buttons. */
   @Get('config')
   async config() {
     const location = await this.deviceLocation();
@@ -31,6 +31,8 @@ export class TerminalController {
     // Not set up yet: the register says why instead of offering a reader.
     if (!setup.provider) return { provider: 'none', readers: 'sdk' as const, location: { ready: false, problem: setup.message } };
     const provider = setup.provider;
+    // Helcim readers are driven by the server: the register only waits for the result.
+    if (provider.name === 'helcim') return { provider: provider.name, readers: 'server' as const, location: { ready: true, problem: null } };
     if (!provider.terminal) return { provider: provider.name, readers: 'simulated' as const, location: { ready: true, problem: null } };
     return {
       provider: provider.name,
@@ -63,12 +65,20 @@ export class TerminalController {
     if (!loc!.address) {
       throw new ConflictException({ code: 'address_required', message: `Add ${loc!.name}’s street address in Locations to connect card readers.` });
     }
-    const addressHash = createHash('sha256').update(JSON.stringify([loc!.name, loc!.address])).digest('hex').slice(0, 32);
+    const addressHash = createHash('sha256')
+      .update(JSON.stringify([loc!.name, loc!.address]))
+      .digest('hex')
+      .slice(0, 32);
     const known = loc!.terminalLocation?.provider === key ? loc!.terminalLocation : null;
     if (known && known.addressHash === addressHash) return known.ref;
 
     const ref = await this.guard(() =>
-      provider.terminal!.saveLocation({ ref: known?.ref ?? null, displayName: loc!.name, address: loc!.address!, idempotencyKey: `terminal-location-${loc!.id}-${addressHash}` }),
+      provider.terminal!.saveLocation({
+        ref: known?.ref ?? null,
+        displayName: loc!.name,
+        address: loc!.address!,
+        idempotencyKey: `terminal-location-${loc!.id}-${addressHash}`,
+      }),
     );
     await this.db.tx
       .update(schema.locations)
