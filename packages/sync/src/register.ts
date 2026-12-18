@@ -211,8 +211,12 @@ interface PaymentResponse {
 
 export interface TerminalConfig {
   provider: string;
-  /** sdk: a real reader through the processor's SDK. simulated: approve/decline buttons. */
-  readers: 'sdk' | 'simulated';
+  /**
+   * sdk: a real reader through the processor's SDK (Stripe Terminal).
+   * server: the server puts the amount on the reader (Helcim); the register waits for the result.
+   * simulated: approve/decline buttons.
+   */
+  readers: 'sdk' | 'server' | 'simulated';
   location: { ready: boolean; problem: string | null };
 }
 
@@ -234,7 +238,26 @@ export type CardOutcome =
   | { status: 'paid'; sale: Sale }
   /** The card didn't go through; the payment stays open, so try again or pay another way. */
   | { status: 'retry'; sale: Sale; paymentId: string; message: string }
-  | { status: 'canceled'; sale: Sale };
+  /** Released: nothing was charged. A new payment is needed (with the reason, e.g. a decline on a Helcim reader). */
+  | { status: 'canceled'; sale: Sale; message?: string };
+
+/** A card reader the server can send a payment to (Helcim). */
+export interface ReaderChoice {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export type ServerReaderOutcome = CardOutcome | { status: 'choose_reader'; sale: Sale; readers: ReaderChoice[] };
+
+export interface ServerReaderOptions {
+  /** The reader to use when the store has several and none is paired with this register. */
+  readerId?: string;
+  /** Checked between polls: true once the cashier pressed Cancel (or left the screen). */
+  shouldStop: () => boolean;
+  /** How often to ask the server how the reader is doing. */
+  intervalMs?: number;
+}
 
 /**
  * Runs a sale from cart to paid. Every request carries an id made on the
@@ -379,8 +402,42 @@ export class Checkout {
   }
 
   /** Starts (or, with the same `paymentId`, resumes) a card payment for what's due. */
-  startCard(saleId: string, paymentId: string): Promise<PaymentResponse> {
-    return this.api.post(`/sales/${saleId}/payments`, { id: paymentId, method: 'card' });
+  startCard(saleId: string, paymentId: string, readerId?: string): Promise<PaymentResponse> {
+    return this.api.post(`/sales/${saleId}/payments`, { id: paymentId, method: 'card', ...(readerId ? { readerId } : {}) });
+  }
+
+  /**
+   * Card payment on a reader the server drives (Helcim): the server puts the
+   * amount on the reader, then the register asks how it went until the
+   * customer has paid, the card is declined or the cashier cancels.
+   */
+  async payOnServerReader(saleId: string, paymentId: string, options: ServerReaderOptions): Promise<ServerReaderOutcome> {
+    let started: PaymentResponse;
+    try {
+      started = await this.startCard(saleId, paymentId, options.readerId);
+    } catch (err) {
+      const body = err instanceof ApiError && err.status === 409 ? (err.body as { code?: string; readers?: ReaderChoice[] } | undefined) : undefined;
+      if (body?.code === 'choose_card_reader' && body.readers) return { status: 'choose_reader', sale: await this.getSale(saleId), readers: body.readers };
+      throw err;
+    }
+    if (started.payment.status === 'succeeded') return { status: 'paid', sale: started.sale };
+    const interval = options.intervalMs ?? 2000;
+    for (;;) {
+      if (options.shouldStop()) return { status: 'canceled', sale: await this.cancelCard(saleId, paymentId) };
+      await new Promise((r) => setTimeout(r, interval));
+      if (options.shouldStop()) return { status: 'canceled', sale: await this.cancelCard(saleId, paymentId) };
+      let sale: Sale;
+      try {
+        sale = await this.api.post<Sale>(`/sales/${saleId}/payments/${paymentId}/sync`);
+      } catch (err) {
+        // A dropped connection while the customer pays: keep asking.
+        if (err instanceof NetworkError) continue;
+        throw err;
+      }
+      const payment = sale.payments.find((p) => p.id === paymentId);
+      if (sale.status === 'completed' || payment?.status === 'succeeded') return { status: 'paid', sale };
+      if (payment?.status === 'canceled' || payment?.status === 'failed') return { status: 'canceled', sale, message: payment.lastError ?? undefined };
+    }
   }
 
   /**

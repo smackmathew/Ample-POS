@@ -1,13 +1,30 @@
 import type { Receipt } from '@pos/receipts';
-import { chargeRoom, formatMoney, parseMoney, quickCashAmounts, rewardsUsable, storeCreditUsable, type CardOutcome, type Sale } from '@pos/sync';
+import {
+  chargeRoom,
+  formatMoney,
+  parseMoney,
+  quickCashAmounts,
+  rewardsUsable,
+  storeCreditUsable,
+  type CardOutcome,
+  type ReaderChoice,
+  type Sale,
+  type ServerReaderOutcome,
+} from '@pos/sync';
 import { router, Stack } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, Text, View } from 'react-native';
 import { isDirect, loadDeviceSetup, printReceipt, type DevicePrinter } from '@/printing';
 import { useRegister } from '@/register';
 import { useSession } from '@/session';
 import { useTerminal } from '@/terminal';
 import { Button, colors, ErrorText, Field, styles } from '@/ui';
+
+/**
+ * The Helcim reader picked when the store has several and none is paired with
+ * this register; kept while the app runs so the cashier picks once.
+ */
+let pickedReaderId: string | undefined;
 
 /** Takes payment for the sale made from the cart: cash, card, or both. */
 export default function Pay() {
@@ -21,6 +38,15 @@ export default function Pay() {
   const [cardPaymentId, setCardPaymentId] = useState(newId);
   const [busy, setBusy] = useState<'cash' | 'card' | 'void' | 'reward' | 'gift' | 'account' | null>(null);
   const [error, setError] = useState('');
+  // Helcim: the readers to choose from, and the Cancel button's signal to stop waiting.
+  const [readerChoice, setReaderChoice] = useState<ReaderChoice[] | null>(null);
+  const stopWaiting = useRef(false);
+  useEffect(
+    () => () => {
+      stopWaiting.current = true;
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -76,9 +102,30 @@ export default function Pay() {
     } else {
       // Paid or released: the next card attempt is a new payment.
       setCardPaymentId(newId());
-      if (outcome.status === 'canceled') setError('Card payment canceled. Nothing was charged.');
+      if (outcome.status === 'canceled') setError(outcome.message ? `${outcome.message}. Nothing was charged.` : 'Card payment canceled. Nothing was charged.');
     }
   };
+
+  const chargeOnServerReader = (readerId = pickedReaderId) =>
+    run('card', async () => {
+      stopWaiting.current = false;
+      setReaderChoice(null);
+      let outcome: ServerReaderOutcome;
+      try {
+        outcome = await checkout.payOnServerReader(sale.id, cardPaymentId, { readerId, shouldStop: () => stopWaiting.current });
+      } catch (err) {
+        // A reader picked earlier may have been removed: ask again next time.
+        if (readerId) pickedReaderId = undefined;
+        throw err;
+      }
+      if (outcome.status === 'choose_reader') {
+        setSale(outcome.sale);
+        setReaderChoice(outcome.readers);
+        return;
+      }
+      if (readerId) pickedReaderId = readerId;
+      onCard(outcome);
+    });
 
   const chargeCard = () =>
     run('card', async () => {
@@ -188,6 +235,29 @@ export default function Pay() {
             <Button title="Approve card" onPress={() => simulateCard('approve')} busy={busy === 'card'} disabled={!!busy} style={{ flex: 1 }} />
             <Button title="Decline" variant="secondary" onPress={() => simulateCard('decline')} disabled={!!busy} style={{ flex: 1 }} />
           </View>
+        </View>
+      ) : terminal?.readers === 'server' ? (
+        <View style={{ gap: 8 }}>
+          <Button
+            title={busy === 'card' ? 'Waiting for card on the reader…' : `Charge card ${money(sale.dueMinor + sale.pendingMinor)}`}
+            onPress={() => chargeOnServerReader()}
+            disabled={!!busy}
+          />
+          {busy === 'card' && (
+            <>
+              <Text style={{ textAlign: 'center', fontSize: 16 }}>Ask the customer to tap, insert or swipe on the card reader.</Text>
+              <Button title="Cancel card" variant="secondary" onPress={() => (stopWaiting.current = true)} />
+            </>
+          )}
+          {readerChoice && !busy && (
+            <View style={[styles.card, { gap: 8 }]}>
+              <Text style={{ fontWeight: '600' }}>Which card reader?</Text>
+              {readerChoice.map((r) => (
+                <Button key={r.id} title={`${r.name} (${r.code})`} variant="secondary" onPress={() => chargeOnServerReader(r.id)} />
+              ))}
+              <Text style={styles.muted}>Pair a reader with this register on the Card payments page so it’s used without asking.</Text>
+            </View>
+          )}
         </View>
       ) : !terminal?.location.ready ? (
         <Text style={{ color: colors.warn }}>{terminal?.location.problem}</Text>

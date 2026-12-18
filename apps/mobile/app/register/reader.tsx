@@ -18,6 +18,17 @@ export default function ReaderScreen() {
       </ScrollView>
     );
   }
+  if (config?.readers === 'server') {
+    return (
+      <ScrollView contentContainerStyle={styles.screen}>
+        <Text style={styles.title}>Helcim card readers</Text>
+        <Text style={styles.muted}>
+          Helcim readers don’t connect to this tablet: Ample POS sends each payment to the reader over the internet. Add readers, and pair one with this
+          register, on the Card payments page of the Ample POS website. Keep the reader signed in and in Pairing mode.
+        </Text>
+      </ScrollView>
+    );
+  }
   if (!t.available) {
     return (
       <ScrollView contentContainerStyle={styles.screen}>
@@ -37,7 +48,10 @@ export default function ReaderScreen() {
     );
   }
 
-  const find = (method: DiscoveryMethod, simulated = false) => () => void t.discover(method, simulated);
+  const find =
+    (method: DiscoveryMethod, simulated = false) =>
+    () =>
+      void t.discover(method, simulated);
 
   return (
     <ScrollView contentContainerStyle={styles.screen}>
