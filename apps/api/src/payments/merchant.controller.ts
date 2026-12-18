@@ -21,7 +21,17 @@ const ownBody = z.object({
     .or(z.literal('').transform(() => undefined)),
 });
 
-/** How the business takes card payments: built in (Stripe Express) or its own Stripe account. */
+const helcimBody = z.object({
+  apiToken: z.string().trim().min(10, 'Paste the API token from Helcim (All Tools → Integrations → API Access Configuration)').max(200),
+  verifierToken: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .transform((s) => s || undefined),
+});
+
+/** How the business takes card payments: built in (Stripe Express), its own Stripe account, or Helcim. */
 @Controller('payments/merchant')
 @RequireModule('pos')
 @RequirePermission('pos.payments.manage')
@@ -46,6 +56,18 @@ export class MerchantController {
   @Put('own')
   own(@Body(new ZodPipe(ownBody)) body: z.infer<typeof ownBody>) {
     return this.merchant.connectOwn(body.secretKey, body.webhookSecret ?? null);
+  }
+
+  @Put('helcim')
+  helcim(@Body(new ZodPipe(helcimBody)) body: z.infer<typeof helcimBody>) {
+    return this.merchant.connectHelcim(body.apiToken, body.verifierToken ?? null);
+  }
+
+  @Post('helcim/signup')
+  @HttpCode(200)
+  async helcimSignup() {
+    const [me] = await this.db.tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, currentUserId()));
+    return this.merchant.startHelcimSignup({ email: me?.email ?? null });
   }
 
   @Post('refresh')

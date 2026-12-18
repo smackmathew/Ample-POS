@@ -766,7 +766,7 @@ export const platformAudit = pgTable('platform_audit', {
   createdAt: createdAt(),
 });
 
-export const MERCHANT_MODES = ['off', 'platform', 'own'] as const;
+export const MERCHANT_MODES = ['off', 'platform', 'own', 'helcim'] as const;
 export type MerchantMode = (typeof MERCHANT_MODES)[number];
 
 export const merchantAccounts = pgTable('merchant_accounts', {
@@ -785,9 +785,24 @@ export const merchantAccounts = pgTable('merchant_accounts', {
   businessName: text('business_name'),
   livemode: boolean('livemode'),
   statusSyncedAt: timestamp('status_synced_at', { withTimezone: true }),
+  /** Helcim: the account's API token and webhook verifier token, sealed with SECRETS_KEY. */
+  helcimApiToken: text('helcim_api_token'),
+  helcimVerifierToken: text('helcim_verifier_token'),
+  helcimSignupAt: timestamp('helcim_signup_at', { withTimezone: true }),
   updatedBy: uuid('updated_by'),
   createdAt: createdAt(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** A Helcim card reader, paired by the code it shows in Pairing mode. */
+export const cardReaders = pgTable('card_readers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  locationId: uuid('location_id').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  deviceId: uuid('device_id'),
+  createdAt: createdAt(),
 });
 
 export const platformPlans = pgTable('platform_plans', {

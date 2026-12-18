@@ -72,8 +72,33 @@ export async function payCash(tenantId: string, saleId: string, paymentId: strin
   return call(() => api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method: 'cash', tenderedMinor } }));
 }
 
-export async function startCard(tenantId: string, saleId: string, paymentId: string, amountMinor: number): Promise<Result<PaymentResult>> {
-  return call(() => api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method: 'card', amountMinor } }));
+export interface CardReaderChoice {
+  id: string;
+  name: string;
+  code: string;
+}
+
+/**
+ * Puts a card payment on the reader. With Helcim, a store with several readers
+ * and none paired with this register answers with the readers to choose from.
+ */
+export async function startCard(
+  tenantId: string,
+  saleId: string,
+  paymentId: string,
+  amountMinor: number,
+  readerId?: string,
+): Promise<Result<PaymentResult> & { readers?: CardReaderChoice[] }> {
+  try {
+    return {
+      ok: true,
+      data: await api<PaymentResult>(`/sales/${saleId}/payments`, { tenantId, method: 'POST', body: { id: paymentId, method: 'card', amountMinor, readerId } }),
+    };
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    const body = err.body as { code?: string; readers?: CardReaderChoice[] } | undefined;
+    return { ok: false, error: err.message, readers: body?.code === 'choose_card_reader' ? body.readers : undefined };
+  }
 }
 
 export async function payGiftCard(tenantId: string, saleId: string, paymentId: string, code: string): Promise<Result<PaymentResult>> {

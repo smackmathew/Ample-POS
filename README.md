@@ -548,6 +548,39 @@ account), `STRIPE_WEBHOOK_SECRET`, and `STRIPE_CONNECT_WEBHOOK_SECRET` for a
 Connect webhook at `/api/webhooks/stripe-connect` listening to
 `account.updated` and `payment_intent.*`.
 
+### Helcim
+
+A third choice, for businesses that use Helcim and its Smart Terminal or Card
+Reader:
+
+- **Connecting:** the owner pastes a Helcim API token (All Tools →
+  Integrations → API Access Configuration, with General, Transaction
+  Processing and Payment Hardware access). It's checked with Helcim and stored
+  encrypted with `SECRETS_KEY`.
+- **New Helcim accounts:** with `HELCIM_PARTNER_TOKEN` set, *Open a Helcim
+  account* sends the owner to Helcim's sign-up under Ample POS, prefilled from
+  the business when `HELCIM_PARTNER_API_TOKEN` is set. When Helcim approves the
+  business, its partner webhook (`/api/webhooks/helcim/partner`, signed with
+  `HELCIM_PARTNER_VERIFIER_TOKEN`) sends the account's token and the business
+  switches to Helcim if cards were off.
+- **Card readers:** each is added by the 4-character code it shows in Pairing
+  mode, at a store, and can be paired with one register. A card payment goes to
+  the register's reader, else the store's only reader; with several, the
+  register asks which.
+- **Payments:** Ample POS asks Helcim to put the amount on the reader, with the
+  payment's id as Helcim's invoice number. The sale completes when the
+  business's Helcim webhook (`/api/webhooks/helcim/merchant/<business id>`,
+  Card Transaction and Terminal Cancel, signed with its verifier token) says the
+  card went through, or when the register checks. Either way the result is read
+  back from Helcim. A decline or a cancel on the reader ends the payment. If a
+  card is approved after the cashier canceled, it goes back on the sale while
+  the sale still needs it; otherwise the payment is flagged to refund in Helcim.
+- **Refunds:** credit cards are refunded through Helcim's Payment API. Helcim
+  only refunds Interac debit on the reader with the customer's card, so Ample
+  POS says so and the cashier gives cash or store credit, or refunds it on the
+  reader.
+- The tablet register doesn't take Helcim cards yet; the web register does.
+
 ## Super admin dashboard
 
 `/platform` is for Ample POS staff: everyone whose email is in

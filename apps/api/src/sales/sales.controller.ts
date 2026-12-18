@@ -39,7 +39,7 @@ const rewardBody = z.object({ rewards: z.number().int().min(1).max(100).default(
 
 const paymentBody = z.discriminatedUnion('method', [
   z.object({ id: uuid, method: z.literal('cash'), tenderedMinor: z.number().int().min(1).max(1_000_000_000_00) }),
-  z.object({ id: uuid, method: z.literal('card'), amountMinor: z.number().int().min(1).optional() }),
+  z.object({ id: uuid, method: z.literal('card'), amountMinor: z.number().int().min(1).optional(), readerId: uuid.optional() }),
   z.object({
     id: uuid,
     method: z.literal('gift_card'),

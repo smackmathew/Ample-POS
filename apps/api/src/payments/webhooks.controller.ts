@@ -1,4 +1,16 @@
-import { BadRequestException, Controller, HttpCode, Inject, Logger, NotFoundException, Param, ParseUUIDPipe, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  HttpCode,
+  Inject,
+  Logger,
+  NotFoundException,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Req,
+  type RawBodyRequest,
+} from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import { APP_CONFIG, type AppConfig } from '../core/config';
@@ -10,6 +22,7 @@ import { SECRET_BOX, type SecretBox } from '../core/secrets';
 import { CardProviders } from './card-providers';
 import { MerchantService } from './merchant.service';
 import { verifyStripeWebhook } from './stripe.provider';
+import { verifyHelcimWebhook } from './helcim.provider';
 
 @Controller('webhooks')
 export class WebhooksController {
@@ -33,7 +46,11 @@ export class WebhooksController {
   @HttpCode(200)
   async stripe(@Req() req: RawBodyRequest<Request>) {
     if (this.config.PAYMENTS_PROVIDER !== 'stripe') throw new NotFoundException();
-    const event = verifyStripeWebhook(req.rawBody?.toString('utf8') ?? '', req.headers['stripe-signature'] as string | undefined, this.config.STRIPE_WEBHOOK_SECRET!);
+    const event = verifyStripeWebhook(
+      req.rawBody?.toString('utf8') ?? '',
+      req.headers['stripe-signature'] as string | undefined,
+      this.config.STRIPE_WEBHOOK_SECRET!,
+    );
     if (!event) throw new BadRequestException('Invalid signature');
     const object = event.data?.object;
     if (object?.object !== 'payment_intent') return { received: true };
@@ -57,9 +74,11 @@ export class WebhooksController {
   @HttpCode(200)
   async stripeConnect(@Req() req: RawBodyRequest<Request>) {
     if (!this.config.STRIPE_CONNECT_WEBHOOK_SECRET) throw new NotFoundException();
-    const event = verifyStripeWebhook(req.rawBody?.toString('utf8') ?? '', req.headers['stripe-signature'] as string | undefined, this.config.STRIPE_CONNECT_WEBHOOK_SECRET) as
-      | (ReturnType<typeof verifyStripeWebhook> & { account?: string })
-      | null;
+    const event = verifyStripeWebhook(
+      req.rawBody?.toString('utf8') ?? '',
+      req.headers['stripe-signature'] as string | undefined,
+      this.config.STRIPE_CONNECT_WEBHOOK_SECRET,
+    ) as (ReturnType<typeof verifyStripeWebhook> & { account?: string }) | null;
     if (!event) throw new BadRequestException('Invalid signature');
     const object = event.data?.object;
     if (object?.object === 'account' && event.account) {
@@ -80,10 +99,73 @@ export class WebhooksController {
     return runAsSystem(this.db, tenantId, async () => {
       const m = await this.cards.merchant();
       if (m?.mode !== 'own' || !m.ownWebhookSecret || !this.box) throw new NotFoundException();
-      const event = verifyStripeWebhook(req.rawBody?.toString('utf8') ?? '', req.headers['stripe-signature'] as string | undefined, this.box.open<string>(m.ownWebhookSecret));
+      const event = verifyStripeWebhook(
+        req.rawBody?.toString('utf8') ?? '',
+        req.headers['stripe-signature'] as string | undefined,
+        this.box.open<string>(m.ownWebhookSecret),
+      );
       if (!event) throw new BadRequestException('Invalid signature');
       if (event.data?.object?.object === 'payment_intent') await this.sales.syncByProviderRef(event.data.object.id);
       return { received: true };
     });
   }
+
+  /**
+   * Events from a business's Helcim account (set up by the business in Helcim
+   * → Integrations → Webhooks, signed with its verifier token). The body only
+   * says which transaction or reader; what happened is read back from Helcim.
+   */
+  @Public()
+  @Post('helcim/merchant/:tenantId')
+  @HttpCode(200)
+  async helcim(@Param('tenantId', ParseUUIDPipe) tenantId: string, @Req() req: RawBodyRequest<Request>) {
+    return runAsSystem(this.db, tenantId, async () => {
+      const m = await this.cards.merchant();
+      if (!m?.helcimApiToken || !m.helcimVerifierToken || !this.box) throw new NotFoundException();
+      const event = verifyHelcimWebhook(req.rawBody?.toString('utf8') ?? '', helcimHeaders(req), this.box.open<string>(m.helcimVerifierToken));
+      if (!event) throw new BadRequestException('Invalid signature');
+      let invoiceNumber: unknown = null;
+      let kind: 'transaction' | 'reader_canceled' = 'transaction';
+      if (event.type === 'cardTransaction' && (typeof event.id === 'string' || typeof event.id === 'number')) {
+        invoiceNumber = (await this.cards.helcim(m).transaction(event.id)).invoiceNumber;
+      } else if (event.type === 'terminalCancel') {
+        invoiceNumber = (event.data as { invoiceNumber?: unknown } | undefined)?.invoiceNumber;
+        kind = 'reader_canceled';
+      }
+      // Only payments Ample put on a reader carry our payment id; anything else (sales rung up in Helcim) is ignored.
+      if (typeof invoiceNumber === 'string' && UUID.test(invoiceNumber)) await this.sales.syncHelcim(invoiceNumber, kind);
+      return { received: true };
+    });
+  }
+
+  /** Helcim partner events: a business that signed up through Ample was approved, and Helcim sends its API token. */
+  @Public()
+  @Post('helcim/partner')
+  @HttpCode(200)
+  async helcimPartner(@Req() req: RawBodyRequest<Request>) {
+    if (!this.config.HELCIM_PARTNER_VERIFIER_TOKEN) throw new NotFoundException();
+    const event = verifyHelcimWebhook(req.rawBody?.toString('utf8') ?? '', helcimHeaders(req), this.config.HELCIM_PARTNER_VERIFIER_TOKEN);
+    if (!event) throw new BadRequestException('Invalid signature');
+    const { event: kind, apiToken, connectedAccountId } = event as { event?: unknown; apiToken?: unknown; connectedAccountId?: unknown };
+    if (kind !== 'approved' || typeof apiToken !== 'string' || !apiToken || typeof connectedAccountId !== 'string' || !UUID.test(connectedAccountId)) {
+      return { received: true };
+    }
+    const [row] = await this.db.pool.execute<{ ok: boolean }>(sql`select app_tenant_exists(${connectedAccountId}::uuid) as ok`);
+    if (!row?.ok) {
+      this.logger.warn(`Helcim approved ${connectedAccountId}, which is not a business here; ignoring`);
+      return { received: true };
+    }
+    await runAsSystem(this.db, connectedAccountId, () => this.merchant.helcimApproved(apiToken));
+    return { received: true };
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function helcimHeaders(req: Request) {
+  const h = (name: string) => {
+    const v = req.headers[name];
+    return Array.isArray(v) ? v[0] : v;
+  };
+  return { id: h('webhook-id'), timestamp: h('webhook-timestamp'), signature: h('webhook-signature') };
 }

@@ -41,6 +41,8 @@ export interface CardPaymentProvider {
     currency: string;
     idempotencyKey: string;
     metadata: Record<string, string>;
+    /** Server-driven readers (Helcim): the code of the reader to put the payment on. */
+    readerCode?: string | null;
   }): Promise<ProviderPayment>;
   retrieve(ref: string): Promise<ProviderPayment>;
   cancel(ref: string): Promise<ProviderPayment>;

@@ -33,8 +33,10 @@ import { ShopifyJobs } from './integrations/shopify/shopify.jobs';
 import { ShopifySyncService } from './integrations/shopify/shopify-sync.service';
 import { CARD_PROVIDER } from './payments/provider';
 import { CardProviders } from './payments/card-providers';
+import { HELCIM_FETCH } from './payments/helcim.provider';
 import { MERCHANT_CONNECT, SimulatedConnect, STRIPE_FETCH, StripeConnect, type MerchantConnect } from './payments/connect';
 import { MerchantController } from './payments/merchant.controller';
+import { CardReadersController } from './payments/card-readers.controller';
 import { MerchantService } from './payments/merchant.service';
 import { ReceiptsController } from './sales/receipts.controller';
 import { TerminalController } from './terminal/terminal.controller';
@@ -96,6 +98,7 @@ export class AppModule {
         CustomersController,
         ItemDetailsController,
         MerchantController,
+        CardReadersController,
         PlatformAdminController,
         PlatformEmailController,
         PlatformPeopleController,
@@ -170,6 +173,7 @@ export class AppModule {
         { provide: SECRET_BOX, useFactory: () => (config.SECRETS_KEY ? new SecretBox(config.SECRETS_KEY) : null) },
         { provide: SHOPIFY_FETCH, useValue: ((url, init) => fetch(url, init)) satisfies typeof fetch },
         { provide: STRIPE_FETCH, useValue: ((url, init) => fetch(url, init)) satisfies typeof fetch },
+        { provide: HELCIM_FETCH, useValue: ((url, init) => fetch(url, init)) satisfies typeof fetch },
         {
           provide: CARD_PROVIDER,
           inject: [STRIPE_FETCH],
