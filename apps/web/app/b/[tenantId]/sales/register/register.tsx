@@ -19,6 +19,7 @@ import {
   payGiftCard,
   startCard,
   voidSale,
+  type CardReaderChoice,
   type CatalogHit,
   type CustomerPricing,
 } from '../../sales-actions';
@@ -73,6 +74,9 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
   const [accountPayInput, setAccountPayInput] = useState('');
   // The picked customer's price level and discount, for the cart's preview.
   const [pricing, setPricing] = useState<CustomerPricing | null>(null);
+  // Helcim: the readers to pick from when the store has several, and the one picked last (reused for the next sales).
+  const [readerChoice, setReaderChoice] = useState<CardReaderChoice[] | null>(null);
+  const [readerId, setReaderId] = useState<string | undefined>(undefined);
   const [pending, startTransition] = useTransition();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -183,6 +187,23 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
     );
 
   const pendingCard = sale?.payments.find((p) => p.method === 'card' && p.status === 'pending');
+
+  const chargeCard = (saleId: string, amountMinor: number, reader?: string) =>
+    startTransition(async () => {
+      setError('');
+      const result = await startCard(tenantId, saleId, crypto.randomUUID(), amountMinor, reader);
+      if (result.ok) {
+        setReaderChoice(null);
+        if (reader) setReaderId(reader);
+        setSale(result.data.sale);
+      } else if (result.readers) {
+        setReaderChoice(result.readers);
+      } else {
+        // A reader picked earlier may have been removed: ask again next time.
+        if (reader) setReaderId(undefined);
+        setError(result.error);
+      }
+    });
 
   // While a card is on the reader, keep asking the processor how it went.
   useEffect(() => {
@@ -341,18 +362,21 @@ export function Register({ tenantId, sessionId, currency, taxRateBps, canDiscoun
                   ))}
                 </div>
               </form>
-              <button
-                className="btn w-full"
-                disabled={pending || sale.dueMinor === 0}
-                onClick={() =>
-                  run(
-                    () => startCard(tenantId, sale.id, crypto.randomUUID(), sale.dueMinor),
-                    (r) => setSale(r.sale),
-                  )
-                }
-              >
+              <button className="btn w-full" disabled={pending || sale.dueMinor === 0} onClick={() => chargeCard(sale.id, sale.dueMinor, readerId)}>
                 Charge {money(sale.dueMinor)} to card
               </button>
+              {readerChoice && (
+                <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-3">
+                  <p className="text-sm font-medium">Which card reader?</p>
+                  <div className="flex flex-wrap gap-2">
+                    {readerChoice.map((r) => (
+                      <button key={r.id} className="btn-secondary" disabled={pending} onClick={() => chargeCard(sale.id, sale.dueMinor, r.id)}>
+                        {r.name} <span className="font-mono text-xs text-stone-500">{r.code}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {giftCards && (
                 <form
                   className="flex gap-2"

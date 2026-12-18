@@ -93,7 +93,8 @@ export default async function PlatformOverview({ searchParams }: { searchParams:
             Plans: {o.plans.starter ?? 0} Starter · {o.plans.growth ?? 0} Growth · {o.plans.pro ?? 0} Pro · {o.websites} websites
           </p>
           <p className="text-xs text-stone-500">
-            Card setups: {o.merchants.platform ?? 0} built-in · {o.merchants.pending ?? 0} onboarding · {o.merchants.own ?? 0} own Stripe
+            Card setups: {o.merchants.platform ?? 0} built-in · {o.merchants.pending ?? 0} onboarding · {o.merchants.own ?? 0} own Stripe ·{' '}
+            {o.merchants.helcim ?? 0} Helcim
           </p>
           <p className="text-xs text-stone-500">
             {o.users.activeLast7Days} of {o.users.total} people signed in during the last 7 days

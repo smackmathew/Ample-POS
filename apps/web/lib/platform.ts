@@ -109,7 +109,7 @@ export interface Company {
   } | null;
   tools: CompanyTool[];
   merchant: {
-    mode: 'off' | 'platform' | 'own';
+    mode: 'off' | 'platform' | 'own' | 'helcim';
     connectAccountId: string | null;
     ownAccountId: string | null;
     chargesEnabled: boolean;

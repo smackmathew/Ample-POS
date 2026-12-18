@@ -9,7 +9,12 @@ const schema = z
     PLATFORM_ADMIN_EMAILS: z
       .string()
       .default('')
-      .transform((v) => v.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
+      .transform((v) =>
+        v
+          .split(',')
+          .map((e) => e.trim().toLowerCase())
+          .filter(Boolean),
+      ),
     PORT: z.coerce.number().int().default(4000),
     CORS_ORIGIN: z.string().default('http://localhost:3000'),
     /** Which proxies' X-Forwarded-For to believe for client IPs (Express "trust proxy"). */
@@ -33,6 +38,13 @@ const schema = z
     STRIPE_CONNECT_WEBHOOK_SECRET: z.string().optional(),
     /** Connect account to charge on behalf of (per-business accounts come later). */
     STRIPE_ACCOUNT: z.string().optional(),
+    /** Ample POS's Helcim Integration Partner credentials. partner-token: sent on every payment (revenue share) and in sign-up links. */
+    HELCIM_PARTNER_TOKEN: z.string().optional(),
+    /** Partner API token: pre-fills a business's Helcim application from what it gave Ample POS. */
+    HELCIM_PARTNER_API_TOKEN: z.string().optional(),
+    /** Verifies Helcim's connected-account webhooks (/api/webhooks/helcim/partner), which carry approved businesses' API tokens. */
+    HELCIM_PARTNER_VERIFIER_TOKEN: z.string().optional(),
+    HELCIM_API_URL: z.string().url().default('https://api.helcim.com/v2'),
     /** simulated: subscriptions start at once with no charge. stripe: Checkout and the customer portal on Ample POS's Stripe account. */
     BILLING_PROVIDER: z.enum(['simulated', 'stripe']).default('simulated'),
     BILLING_STRIPE_SECRET_KEY: z.string().optional(),
@@ -52,7 +64,11 @@ const schema = z
     // Lets webhooks reach localhost and private networks (local development only).
     WEBHOOK_ALLOW_PRIVATE: z.enum(['true', 'false']).default('false'),
     /** How often to reconcile each store connection (missed orders, stock drift). */
-    RECONCILE_INTERVAL_MS: z.coerce.number().int().min(10_000).default(15 * 60_000),
+    RECONCILE_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(10_000)
+      .default(15 * 60_000),
   })
   .superRefine((env, ctx) => {
     if (env.EMAIL_DEV_LOG === 'true' && process.env.NODE_ENV === 'production') {
@@ -62,10 +78,18 @@ const schema = z
       ctx.addIssue({ code: 'custom', path: ['AUTH_DEV_SECRET'], message: 'required when AUTH_MODE=dev' });
     }
     if (env.PAYMENTS_PROVIDER === 'stripe' && (!env.STRIPE_SECRET_KEY || !env.STRIPE_WEBHOOK_SECRET)) {
-      ctx.addIssue({ code: 'custom', path: ['STRIPE_SECRET_KEY'], message: 'STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET are required when PAYMENTS_PROVIDER=stripe' });
+      ctx.addIssue({
+        code: 'custom',
+        path: ['STRIPE_SECRET_KEY'],
+        message: 'STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET are required when PAYMENTS_PROVIDER=stripe',
+      });
     }
     if (env.BILLING_PROVIDER === 'stripe' && (!env.BILLING_STRIPE_SECRET_KEY || !env.BILLING_STRIPE_WEBHOOK_SECRET)) {
-      ctx.addIssue({ code: 'custom', path: ['BILLING_STRIPE_SECRET_KEY'], message: 'BILLING_STRIPE_SECRET_KEY and BILLING_STRIPE_WEBHOOK_SECRET are required when BILLING_PROVIDER=stripe' });
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BILLING_STRIPE_SECRET_KEY'],
+        message: 'BILLING_STRIPE_SECRET_KEY and BILLING_STRIPE_WEBHOOK_SECRET are required when BILLING_PROVIDER=stripe',
+      });
     }
     if (env.AUTH_MODE === 'jwks' && (!env.AUTH_JWKS_URL || !env.AUTH_ISSUER)) {
       ctx.addIssue({ code: 'custom', path: ['AUTH_JWKS_URL'], message: 'AUTH_JWKS_URL and AUTH_ISSUER are required when AUTH_MODE=jwks' });

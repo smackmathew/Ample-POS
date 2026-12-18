@@ -12,6 +12,7 @@ import { CustomerAccounts } from '../customers/customer-accounts.service';
 import { CardProviders } from '../payments/card-providers';
 import { planSettings } from '../core/plan-settings';
 import { ProviderUnavailableError, type ProviderPayment } from '../payments/provider';
+import { CardReaderError, HelcimApiError } from '../payments/helcim.provider';
 import { SimulatedCardProvider } from '../payments/simulated.provider';
 import { allocateProportionally, allocateRefund, customerDiscount, priceLine, refundAmountForLine, sumPrices } from './pricing';
 
@@ -44,6 +45,8 @@ export interface PaymentInput {
   code?: string;
   /** Cash: what the customer handed over. */
   tenderedMinor?: number;
+  /** Card on Helcim: the card reader to use, when the store has more than one and none is paired with this register. */
+  readerId?: string;
 }
 
 export interface RefundInput {
@@ -730,6 +733,8 @@ export class SalesService {
     const setup = await this.cards.current();
     if (!setup.provider) throw new ConflictException({ code: 'card_payments_not_set_up', message: setup.message });
     const provider = setup.provider;
+    // Helcim readers are driven from here, so pick the reader now.
+    const readerCode = provider.name === 'helcim' ? await this.readerFor(sale.locationId, input.readerId) : null;
     // The payment id doubles as the provider idempotency key: a retried request reuses the same intent.
     const intent = await this.callProvider(() =>
       provider.createCardPayment({
@@ -737,6 +742,7 @@ export class SalesService {
         currency: sale.currency,
         idempotencyKey: input.id,
         metadata: { tenantId: sale.tenantId, saleId, paymentId: input.id },
+        readerCode,
       }),
     );
     const [payment] = await this.db.tx
@@ -806,6 +812,43 @@ export class SalesService {
       .where(and(eq(schema.payments.provider, 'stripe'), eq(schema.payments.providerRef, ref)));
     if (!payment) return null;
     return this.syncPayment(payment.saleId, payment.id);
+  }
+
+  /**
+   * Helcim webhook entry point: a reader reported a transaction (or a cancel)
+   * for one of our payments, by its invoice number, which is the payment id.
+   * Helcim is always asked what actually happened; the webhook only says when.
+   */
+  async syncHelcim(paymentId: string, event: 'transaction' | 'reader_canceled') {
+    const [found] = await this.db.tx
+      .select({ saleId: schema.payments.saleId })
+      .from(schema.payments)
+      .where(and(eq(schema.payments.id, paymentId), eq(schema.payments.provider, 'helcim')));
+    if (!found) return null;
+    const sale = await this.lockSale(found.saleId);
+    const payment = await this.findPayment(found.saleId, paymentId);
+    if (payment.status === 'succeeded' || !payment.providerRef) return this.getSale(sale.id);
+    const state = await this.callProvider(async () => (await this.cards.forPayment(payment)).retrieve(payment.providerRef!));
+    if (payment.status === 'pending') {
+      if (state.status === 'pending' && event === 'reader_canceled') {
+        await this.applyProviderState(sale, payment, { ...state, status: 'canceled', error: 'Canceled on the card reader' });
+      } else {
+        await this.applyProviderState(sale, payment, state);
+      }
+    } else if (payment.status === 'canceled' && state.status === 'succeeded') {
+      // The customer paid on the reader after the cashier canceled. Keep the money on the sale if it still needs it.
+      const due = sale.status === 'open' ? sale.totalMinor - (await this.paidAndPending(sale.id)) : 0;
+      if (due >= payment.amountMinor) {
+        await this.applyProviderState(sale, payment, { ...state, error: null });
+      } else {
+        const error = 'Approved on the card reader after it was canceled. Refund it in Helcim';
+        if (payment.lastError !== error) {
+          await this.db.tx.update(schema.payments).set({ lastError: error, updatedAt: new Date() }).where(eq(schema.payments.id, payment.id));
+          await this.events.record('payment.late_approval', { type: 'sale', id: sale.id }, { paymentId: payment.id, amountMinor: payment.amountMinor });
+        }
+      }
+    }
+    return this.getSale(sale.id);
   }
 
   async voidSale(id: string) {
@@ -1249,10 +1292,34 @@ export class SalesService {
     return row?.enabled ?? false;
   }
 
+  /**
+   * The Helcim reader for a card payment: the one asked for, else the one
+   * paired with this register, else the store's only reader. With several
+   * and none chosen, the register is told to ask the cashier.
+   */
+  private async readerFor(locationId: string, readerId?: string): Promise<string | null> {
+    const r = schema.cardReaders;
+    if (readerId) {
+      const [chosen] = await this.db.tx.select({ code: r.code }).from(r).where(eq(r.id, readerId));
+      if (!chosen) throw new NotFoundException('That card reader no longer exists');
+      return chosen.code;
+    }
+    const deviceId = currentContext().device?.id;
+    if (deviceId) {
+      const [paired] = await this.db.tx.select({ code: r.code }).from(r).where(eq(r.deviceId, deviceId));
+      if (paired) return paired.code;
+    }
+    const here = await this.db.tx.select({ id: r.id, name: r.name, code: r.code }).from(r).where(eq(r.locationId, locationId)).orderBy(asc(r.name));
+    if (here.length === 1) return here[0]!.code;
+    if (here.length > 1) throw new ConflictException({ code: 'choose_card_reader', message: 'Choose the card reader for this payment', readers: here });
+    return null;
+  }
+
   private async callProvider<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
     } catch (err) {
+      if (err instanceof CardReaderError || err instanceof HelcimApiError) throw new ConflictException({ code: 'card_reader', message: err.message });
       if (err instanceof ProviderUnavailableError) {
         throw new BadGatewayException(`${err.message}. Nothing was recorded; retry with the same request.`);
       }

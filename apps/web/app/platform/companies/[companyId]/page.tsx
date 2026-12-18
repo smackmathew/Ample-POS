@@ -262,6 +262,10 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
             Not taking cards.
             {c.merchant?.connectAccountId && ` Built-in account ${c.merchant.connectAccountId} is kept for when they turn cards back on.`}
           </p>
+        ) : c.merchant.mode === 'helcim' ? (
+          <p className="text-sm">
+            Setup: <strong>Helcim</strong> (their Helcim account; status lives in Helcim)
+          </p>
         ) : (
           <div className="grid gap-x-8 gap-y-1 text-sm sm:grid-cols-2">
             <p>
