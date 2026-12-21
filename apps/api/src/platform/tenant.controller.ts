@@ -55,7 +55,7 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
 const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission?: string }[] = [
   { group: 'Misc', label: 'Tools', path: '/tools', permission: 'modules.manage' },
   { group: 'Settings', label: 'Devices', path: '/devices', permission: 'devices.manage' },
-  { group: 'Misc', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
+  { group: 'Settings', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
   { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
   { group: 'Settings', label: 'Locations & taxes', path: '/locations' },
   { group: 'Settings', label: 'Team', path: '/team', permission: 'members.read' },
@@ -66,7 +66,7 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
 ];
 
 /** Settings lists the business's own pages first, then tool settings such as Receipts, with the record-keeping pages last. */
-const SETTINGS_ORDER = ['/business', '/locations', '/receipts', '/devices', '/sync', '/team', '/roles', '/billing', '/import', '/audit'];
+const SETTINGS_ORDER = ['/business', '/locations', '/receipts', '/devices', '/sync', '/team', '/roles', '/billing', '/import', '/developers', '/audit'];
 
 @Controller()
 export class TenantController {

@@ -138,7 +138,7 @@ describe('modules', () => {
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
     expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
     expect(items('Team', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists']);
-    expect(items('Misc', ownerNav)).toEqual(['Tools', 'API & webhooks']);
+    expect(items('Misc', ownerNav)).toEqual(['Tools']);
     expect(items('Settings', ownerNav)).toEqual([
       'Business details',
       'Locations & taxes',
@@ -149,6 +149,7 @@ describe('modules', () => {
       'Roles',
       'Billing',
       'Import & export',
+      'API & webhooks',
       'Audit log',
     ]);
     // Tool pages say which tool they belong to; the business's own pages don't.
