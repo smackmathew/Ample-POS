@@ -575,6 +575,10 @@ Reader:
   back from Helcim. A decline or a cancel on the reader ends the payment. If a
   card is approved after the cashier canceled, it goes back on the sale while
   the sale still needs it; otherwise the payment is flagged to refund in Helcim.
+- **Webhook safety:** a Helcim delivery older than five minutes, or with a bad
+  signature, is refused, and one sent again with the same webhook id is
+  acknowledged without being handled twice. Every payment webhook address is
+  rate-limited per sender, with a much smaller allowance for bad signatures.
 - **Refunds:** credit cards are refunded through Helcim's Payment API.
   Helcim only refunds Interac debit on a reader with the customer's card, so
   a refund that goes back to debit asks for the reader first. The sale page

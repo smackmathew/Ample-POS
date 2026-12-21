@@ -14,6 +14,7 @@ import {
 import { sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import { APP_CONFIG, type AppConfig } from '../core/config';
+import { RateLimiter } from '../core/rate-limit';
 import { Db } from '../core/database';
 import { Public } from '../core/decorators';
 import { runAsSystem } from '../core/system-context';
@@ -35,7 +36,30 @@ export class WebhooksController {
     private readonly merchant: MerchantService,
     private readonly cards: CardProviders,
     @Inject(SECRET_BOX) private readonly box: SecretBox | null,
+    private readonly limiter: RateLimiter,
   ) {}
+
+  /**
+   * Webhooks are public, so each address is held to a request budget, and a
+   * much smaller one for deliveries that fail their signature check (checking
+   * a business's signature means reading and decrypting its secret).
+   */
+  private throttle(req: Request) {
+    this.limiter.check(`webhook:${req.ip}`, WEBHOOK_LIMIT, 'Too many webhook requests. Try again in a few minutes.');
+    this.limiter.check(`webhook-bad:${req.ip}`, BAD_SIGNATURE_LIMIT, 'Too many webhook requests. Try again in a few minutes.');
+    this.limiter.hit(`webhook:${req.ip}`, 60_000);
+  }
+
+  private badSignature(req: Request): never {
+    this.limiter.hit(`webhook-bad:${req.ip}`, 10 * 60_000);
+    throw new BadRequestException('Invalid signature');
+  }
+
+  /** False when this signed delivery was already handled (inside the current transaction, so a failed attempt can be retried). */
+  private async firstDelivery(source: string, webhookId: string) {
+    const [row] = await this.db.tx.execute<{ first: boolean }>(sql`select app_webhook_first(${source}, ${webhookId.slice(0, 200)}) as first`);
+    return Boolean(row?.first);
+  }
 
   /**
    * Stripe payment events. We don't trust the event body for state: we look
@@ -45,13 +69,14 @@ export class WebhooksController {
   @Post('stripe')
   @HttpCode(200)
   async stripe(@Req() req: RawBodyRequest<Request>) {
+    this.throttle(req);
     if (this.config.PAYMENTS_PROVIDER !== 'stripe') throw new NotFoundException();
     const event = verifyStripeWebhook(
       req.rawBody?.toString('utf8') ?? '',
       req.headers['stripe-signature'] as string | undefined,
       this.config.STRIPE_WEBHOOK_SECRET!,
     );
-    if (!event) throw new BadRequestException('Invalid signature');
+    if (!event) this.badSignature(req);
     const object = event.data?.object;
     if (object?.object !== 'payment_intent') return { received: true };
 
@@ -73,13 +98,14 @@ export class WebhooksController {
   @Post('stripe-connect')
   @HttpCode(200)
   async stripeConnect(@Req() req: RawBodyRequest<Request>) {
+    this.throttle(req);
     if (!this.config.STRIPE_CONNECT_WEBHOOK_SECRET) throw new NotFoundException();
     const event = verifyStripeWebhook(
       req.rawBody?.toString('utf8') ?? '',
       req.headers['stripe-signature'] as string | undefined,
       this.config.STRIPE_CONNECT_WEBHOOK_SECRET,
     ) as (ReturnType<typeof verifyStripeWebhook> & { account?: string }) | null;
-    if (!event) throw new BadRequestException('Invalid signature');
+    if (!event) this.badSignature(req);
     const object = event.data?.object;
     if (object?.object === 'account' && event.account) {
       const [row] = await this.db.pool.execute<{ tenant_id: string | null }>(sql`select app_merchant_tenant(${event.account}) as tenant_id`);
@@ -96,6 +122,7 @@ export class WebhooksController {
   @Post('stripe/merchant/:tenantId')
   @HttpCode(200)
   async ownStripe(@Param('tenantId', ParseUUIDPipe) tenantId: string, @Req() req: RawBodyRequest<Request>) {
+    this.throttle(req);
     return runAsSystem(this.db, tenantId, async () => {
       const m = await this.cards.merchant();
       if (m?.mode !== 'own' || !m.ownWebhookSecret || !this.box) throw new NotFoundException();
@@ -104,7 +131,7 @@ export class WebhooksController {
         req.headers['stripe-signature'] as string | undefined,
         this.box.open<string>(m.ownWebhookSecret),
       );
-      if (!event) throw new BadRequestException('Invalid signature');
+      if (!event) this.badSignature(req);
       if (event.data?.object?.object === 'payment_intent') await this.sales.syncByProviderRef(event.data.object.id);
       return { received: true };
     });
@@ -119,11 +146,14 @@ export class WebhooksController {
   @Post('helcim/merchant/:tenantId')
   @HttpCode(200)
   async helcim(@Param('tenantId', ParseUUIDPipe) tenantId: string, @Req() req: RawBodyRequest<Request>) {
+    this.throttle(req);
     return runAsSystem(this.db, tenantId, async () => {
       const m = await this.cards.merchant();
       if (!m?.helcimApiToken || !m.helcimVerifierToken || !this.box) throw new NotFoundException();
       const event = verifyHelcimWebhook(req.rawBody?.toString('utf8') ?? '', helcimHeaders(req), this.box.open<string>(m.helcimVerifierToken));
-      if (!event) throw new BadRequestException('Invalid signature');
+      if (!event) this.badSignature(req);
+      // Sent again (a replay, or a retry after we answered): already handled.
+      if (!(await this.firstDelivery(`helcim:${tenantId}`, helcimHeaders(req).id!))) return { received: true };
       let invoiceNumber: unknown = null;
       let kind: 'transaction' | 'reader_canceled' = 'transaction';
       let isRefund = false;
@@ -150,9 +180,10 @@ export class WebhooksController {
   @Post('helcim/partner')
   @HttpCode(200)
   async helcimPartner(@Req() req: RawBodyRequest<Request>) {
+    this.throttle(req);
     if (!this.config.HELCIM_PARTNER_VERIFIER_TOKEN) throw new NotFoundException();
     const event = verifyHelcimWebhook(req.rawBody?.toString('utf8') ?? '', helcimHeaders(req), this.config.HELCIM_PARTNER_VERIFIER_TOKEN);
-    if (!event) throw new BadRequestException('Invalid signature');
+    if (!event) this.badSignature(req);
     const { event: kind, apiToken, connectedAccountId } = event as { event?: unknown; apiToken?: unknown; connectedAccountId?: unknown };
     if (kind !== 'approved' || typeof apiToken !== 'string' || !apiToken || typeof connectedAccountId !== 'string' || !UUID.test(connectedAccountId)) {
       return { received: true };
@@ -162,10 +193,16 @@ export class WebhooksController {
       this.logger.warn(`Helcim approved ${connectedAccountId}, which is not a business here; ignoring`);
       return { received: true };
     }
-    await runAsSystem(this.db, connectedAccountId, () => this.merchant.helcimApproved(apiToken));
+    await runAsSystem(this.db, connectedAccountId, async () => {
+      if (await this.firstDelivery('helcim-partner', helcimHeaders(req).id!)) await this.merchant.helcimApproved(apiToken);
+    });
     return { received: true };
   }
 }
+
+/** Requests per address per minute, and failed signatures per address per 10 minutes. */
+const WEBHOOK_LIMIT = 600;
+const BAD_SIGNATURE_LIMIT = 30;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

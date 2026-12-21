@@ -401,4 +401,74 @@ describe('Helcim card payments', () => {
     const stray = signed(partnerVerifier, { apiToken: TOKEN, event: 'approved', connectedAccountId: randomUUID() });
     await request(app.getHttpServer()).post('/webhooks/helcim/partner').set('Content-Type', 'application/json').set(stray.headers).send(stray.body).expect(200);
   });
+
+  it('handles a webhook delivery once, even when it is sent again', async () => {
+    const { owner, location, sale } = await shop();
+    await owner.put('/payments/merchant/helcim', { apiToken: TOKEN, verifierToken: verifier }).expect(200);
+    await owner.post('/payments/card-readers', { code: 'AB12', name: 'Counter', locationId: location.id }).expect(201);
+    const s = await sale();
+    const paymentId = randomUUID();
+    await owner.post(`/sales/${s.id}/payments`, { id: paymentId, method: 'card' }).expect(201);
+    const txId = helcim.present('AB12', 'APPROVED');
+    const delivery = signed(verifier, { id: String(txId), type: 'cardTransaction' });
+    const send = () =>
+      request(app.getHttpServer())
+        .post(`/webhooks/helcim/merchant/${owner.tenantId}`)
+        .set('Content-Type', 'application/json')
+        .set(delivery.headers)
+        .send(delivery.body);
+    const lookups = () => helcim.calls.filter((c) => c.path === `/card-transactions/${txId}`).length;
+
+    await send().expect(200);
+    expect((await owner.get(`/sales/${s.id}`).expect(200)).body.status).toBe('completed');
+    const after = lookups();
+    await send().expect(200);
+    expect(lookups()).toBe(after);
+  });
+
+  it('keeps one business out of another business’s readers, refunds and webhooks', async () => {
+    const a = await shop();
+    await a.owner.put('/payments/merchant/helcim', { apiToken: TOKEN, verifierToken: verifier }).expect(200);
+    const reader = (await a.owner.post('/payments/card-readers', { code: 'AB12', name: 'Counter', locationId: a.location.id }).expect(201)).body;
+    const s = await a.sale();
+    const paymentId = randomUUID();
+    await a.owner.post(`/sales/${s.id}/payments`, { id: paymentId, method: 'card' }).expect(201);
+    const txId = helcim.present('AB12', 'APPROVED', 'DB');
+    await hook(a.owner.tenantId!, { id: String(txId), type: 'cardTransaction' }).expect(200);
+
+    const b = await shop();
+    const otherVerifier = randomBytes(24).toString('base64');
+    await b.owner.put('/payments/merchant/helcim', { apiToken: TOKEN, verifierToken: otherVerifier }).expect(200);
+
+    // Readers.
+    expect((await b.owner.get('/payments/card-readers').expect(200)).body.readers).toEqual([]);
+    await b.owner.patch(`/payments/card-readers/${reader.id}`, { name: 'Mine now' }).expect(404);
+    await b.owner.delete(`/payments/card-readers/${reader.id}`).expect(404);
+    expect((await a.owner.get('/payments/card-readers').expect(200)).body.readers).toMatchObject([{ id: reader.id, name: 'Counter' }]);
+
+    // The sale, its payments and reader refunds.
+    await b.owner.get(`/sales/${s.id}`).expect(404);
+    await b.owner.get(`/sales/${s.id}/reader-refunds`).expect(404);
+    await b.owner.post(`/sales/${s.id}/reader-refunds`, { id: randomUUID(), paymentId, amountMinor: 100 }).expect(404);
+    await b.owner.post(`/sales/${s.id}/payments/${paymentId}/sync`, {}).expect(404);
+    expect(helcim.refundOnReader.size).toBe(0);
+
+    // Webhooks: B's address doesn't take A's signature, and B's own webhooks can't reach A's payment.
+    await hook(b.owner.tenantId!, { id: String(txId), type: 'cardTransaction' }).expect(400);
+    await hook(b.owner.tenantId!, { id: String(txId), type: 'cardTransaction' }, otherVerifier).expect(200);
+    const sale = (await a.owner.get(`/sales/${s.id}`).expect(200)).body;
+    expect(sale.payments).toMatchObject([{ id: paymentId, status: 'succeeded' }]);
+  });
+
+  // Last: it uses up this address's allowance of failed signatures.
+  it('turns away an address that keeps sending bad signatures', async () => {
+    const { owner } = await shop();
+    await owner.put('/payments/merchant/helcim', { apiToken: TOKEN, verifierToken: verifier }).expect(200);
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) statuses.push((await hook(owner.tenantId!, { id: '1', type: 'cardTransaction' }, 'bm90LXRoZS1zZWNyZXQ=')).status);
+    expect(statuses).toContain(400);
+    expect(statuses.at(-1)).toBe(429);
+    // Until the window passes, even a good signature from that address waits.
+    await hook(owner.tenantId!, { id: '1', type: 'cardTransaction' }).expect(429);
+  });
 });

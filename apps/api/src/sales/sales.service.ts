@@ -1238,6 +1238,9 @@ export class SalesService {
 
   /** Reader refunds that went through but no sale refund has recorded yet: the sale page offers to record them. */
   async unrecordedReaderRefunds(saleId: string) {
+    // Another business's sale (hidden by RLS) is "not found", not an empty list.
+    const [sale] = await this.db.tx.select({ id: schema.sales.id }).from(schema.sales).where(eq(schema.sales.id, saleId));
+    if (!sale) throw new NotFoundException('Sale not found');
     const r = schema.cardReaderRefunds;
     const rows = await this.db.tx
       .select()
