@@ -22,10 +22,10 @@ const optionalText = (max: number) =>
 const receiptSettingsBody = z.object({ footer: optionalText(300), phone: optionalText(40), website: optionalText(200) });
 
 /**
- * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, Misc, and Settings last.
- * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc.
+ * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
+ * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc, which is hidden while empty.
  */
-const NAV_GROUPS = ['Checkout', 'Products', 'Inventory', 'Customers', 'Payments & cash', 'Reports', 'Misc', 'Settings'] as const;
+const NAV_GROUPS = ['Checkout', 'Products', 'Inventory', 'Customers', 'Payments & cash', 'Reports', 'Team', 'Misc', 'Settings'] as const;
 type NavGroup = (typeof NAV_GROUPS)[number];
 
 /** Where each tool page goes, by path. */
@@ -42,25 +42,36 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/registers': 'Payments & cash',
   '/payments': 'Payments & cash',
   '/reports': 'Reports',
+  '/clock': 'Team',
+  '/timecards': 'Team',
+  '/schedule': 'Team',
+  '/tasks': 'Team',
+  '/tasks/manage': 'Team',
   '/receipts': 'Settings',
+  '/sync': 'Settings',
 };
 
 /** Pages that are part of every business, not of a tool. */
 const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission?: string }[] = [
-  { group: 'Misc', label: 'Tools', path: '/tools', permission: 'modules.manage' },
-  { group: 'Misc', label: 'Devices', path: '/devices', permission: 'devices.manage' },
-  { group: 'Misc', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
+  { group: 'Settings', label: 'Tools', path: '/tools', permission: 'modules.manage' },
+  { group: 'Settings', label: 'Devices', path: '/devices', permission: 'devices.manage' },
+  { group: 'Settings', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
   { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
   { group: 'Settings', label: 'Locations & taxes', path: '/locations' },
-  { group: 'Settings', label: 'Team', path: '/team', permission: 'members.read' },
-  { group: 'Settings', label: 'Roles', path: '/roles', permission: 'roles.manage' },
+  { group: 'Team', label: 'Team', path: '/team', permission: 'members.read' },
+  { group: 'Team', label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { group: 'Settings', label: 'Billing', path: '/billing', permission: 'billing.manage' },
   { group: 'Settings', label: 'Import & export', path: '/import', permission: 'data.manage' },
-  { group: 'Settings', label: 'Audit log', path: '/audit', permission: 'audit.read' },
+  { group: 'Team', label: 'Audit log', path: '/audit', permission: 'audit.read' },
 ];
 
-/** Settings lists the business's own pages first, then tool settings such as Receipts, with the record-keeping pages last. */
-const SETTINGS_ORDER = ['/business', '/locations', '/receipts', '/team', '/roles', '/billing', '/import', '/audit'];
+/** Page order within a group, where it matters; pages not listed keep their order after these. */
+const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
+  // The people and what they may do first, then their hours and tasks, then the record of what they did.
+  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage', '/audit'],
+  // The business's own setup first, then tool settings, then billing and data.
+  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/billing', '/import', '/developers'],
+};
 
 @Controller()
 export class TenantController {
@@ -141,8 +152,10 @@ export class TenantController {
     for (const { group, label, path, permission } of BUSINESS_PAGES) {
       if (visible({ permission })) groups.get(group)!.push({ label, path });
     }
-    const rank = (path: string) => (SETTINGS_ORDER.includes(path) ? SETTINGS_ORDER.indexOf(path) : SETTINGS_ORDER.length);
-    groups.get('Settings')!.sort((a, b) => rank(a.path) - rank(b.path));
+    for (const [group, order] of Object.entries(GROUP_ORDER) as [NavGroup, string[]][]) {
+      const rank = (path: string) => (order.includes(path) ? order.indexOf(path) : order.length);
+      groups.get(group)!.sort((a, b) => rank(a.path) - rank(b.path));
+    }
     return {
       sections: NAV_GROUPS.map((title) => ({ title, items: groups.get(title)! })).filter((s) => s.items.length > 0),
     };
