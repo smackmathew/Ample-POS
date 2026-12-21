@@ -21,15 +21,21 @@ const optionalText = (max: number) =>
     .transform((v) => v || undefined);
 const receiptSettingsBody = z.object({ footer: optionalText(300), phone: optionalText(40), website: optionalText(200) });
 
-const PLATFORM_NAV = [
+/** Setting the business up: who it is, where it sells and what tax it charges, its plan, and bringing its data in. Listed last. */
+const BUSINESS_NAV = [
+  { label: 'Business details', path: '/business', permission: 'tenant.manage' },
+  { label: 'Locations & taxes', path: '/locations' },
+  { label: 'Billing', path: '/billing', permission: 'billing.manage' },
+  { label: 'Import & export', path: '/import', permission: 'data.manage' },
+];
+
+/** Everything else that isn't part of a tool yet, gathered here until each finds its place. */
+const MISC_NAV = [
   { label: 'Tools', path: '/tools', permission: 'modules.manage' },
-  { label: 'Locations', path: '/locations' },
   { label: 'Devices', path: '/devices', permission: 'devices.manage' },
   { label: 'Team', path: '/team', permission: 'members.read' },
   { label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { label: 'Audit log', path: '/audit', permission: 'audit.read' },
-  { label: 'Billing', path: '/billing', permission: 'billing.manage' },
-  { label: 'Import & export', path: '/import', permission: 'data.manage' },
   { label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
 ];
 
@@ -103,11 +109,10 @@ export class TenantController {
     const visible = (item: { permission?: string }) => !item.permission || hasPermission(permissions, item.permission);
     return {
       sections: [
-        { title: 'Business', items: PLATFORM_NAV.filter(visible) },
-        ...MODULES.filter((m) => enabled.has(m.id))
-          .map((m) => ({ title: m.name, moduleId: m.id, items: m.nav.filter(visible) }))
-          .filter((s) => s.items.length > 0),
-      ],
+        ...MODULES.filter((m) => enabled.has(m.id)).map((m) => ({ title: m.name, moduleId: m.id, items: m.nav.filter(visible) })),
+        { title: 'Misc', items: MISC_NAV.filter(visible) },
+        { title: 'Business', items: BUSINESS_NAV.filter(visible) },
+      ].filter((s) => s.items.length > 0),
     };
   }
 }

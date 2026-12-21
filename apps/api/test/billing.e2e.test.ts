@@ -70,11 +70,13 @@ describe('billing (simulated)', () => {
     await owner.put('/billing/plan', { plan: 'gold' }).expect(400);
 
     // The trial cannot be extended by the application.
-    await expect(db.begin(async (tx) => {
-      await tx`set local role pos_app`;
-      await tx`select set_config('app.tenant_id', ${owner.tenantId!}, true)`;
-      await tx`update tenant_billing set trial_ends_at = now() + interval '1 year'`;
-    })).rejects.toThrow(/permission denied/);
+    await expect(
+      db.begin(async (tx) => {
+        await tx`set local role pos_app`;
+        await tx`select set_config('app.tenant_id', ${owner.tenantId!}, true)`;
+        await tx`update tenant_billing set trial_ends_at = now() + interval '1 year'`;
+      }),
+    ).rejects.toThrow(/permission denied/);
   });
 
   it('is managed by the owner only, but every member sees the standing', async () => {
@@ -84,7 +86,9 @@ describe('billing (simulated)', () => {
     await manager.post('/billing/checkout').expect(403);
     expect((await manager.get('/tenant').expect(200)).body.billing.standing).toBe('trial');
 
-    const nav = (await owner.get('/navigation').expect(200)).body.sections[0].items.map((i: { label: string }) => i.label);
+    const nav = (await owner.get('/navigation').expect(200)).body.sections
+      .find((s: { title: string }) => s.title === 'Business')
+      .items.map((i: { label: string }) => i.label);
     expect(nav).toContain('Billing');
   });
 
@@ -216,7 +220,11 @@ describe('billing (stripe)', () => {
   };
   const webhook = (event: object) => {
     const { payload, header } = signed(event);
-    return request(stripeApp.getHttpServer()).post('/webhooks/stripe-billing').set('Content-Type', 'application/json').set('Stripe-Signature', header).send(payload);
+    return request(stripeApp.getHttpServer())
+      .post('/webhooks/stripe-billing')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', header)
+      .send(payload);
   };
 
   it('sends the owner to Checkout with the rest of the trial, then follows Stripe via webhooks', async () => {
@@ -241,8 +249,17 @@ describe('billing (stripe)', () => {
     expect(fake.checkouts.at(-1)!.customerId).toBe(input.customerId);
 
     // Stripe creates the subscription and tells us; the body is not trusted, only the customer id.
-    fake.subscriptions.set(input.customerId, { id: 'sub_1', status: 'trialing', currentPeriodEnd: new Date(trialEndsAt), cancelAtPeriodEnd: false, items: input.items });
-    await webhook({ type: 'customer.subscription.created', data: { object: { id: 'sub_1', object: 'subscription', customer: input.customerId, status: 'active' } } }).expect(200);
+    fake.subscriptions.set(input.customerId, {
+      id: 'sub_1',
+      status: 'trialing',
+      currentPeriodEnd: new Date(trialEndsAt),
+      cancelAtPeriodEnd: false,
+      items: input.items,
+    });
+    await webhook({
+      type: 'customer.subscription.created',
+      data: { object: { id: 'sub_1', object: 'subscription', customer: input.customerId, status: 'active' } },
+    }).expect(200);
     let summary = (await owner.get('/billing').expect(200)).body;
     expect(summary).toMatchObject({ standing: 'active', canManageOnline: true, subscription: { status: 'trialing' } });
 
@@ -268,7 +285,9 @@ describe('billing (stripe)', () => {
     expect(fake.charges.at(-1)!.charge).toMatchObject({ key: 'website:setup:complex', amountMinor: 20000 });
 
     const portal = await owner.post('/billing/portal').expect(200);
-    expect(portal.body.url).toBe(`https://billing.stripe.test/${input.customerId}?return=${encodeURIComponent(`https://hub.example/b/${owner.tenantId}/billing`)}`);
+    expect(portal.body.url).toBe(
+      `https://billing.stripe.test/${input.customerId}?return=${encodeURIComponent(`https://hub.example/b/${owner.tenantId}/billing`)}`,
+    );
 
     // Payment fails, then the subscription is canceled for non-payment.
     fake.subscriptions.set(input.customerId, { ...fake.subscriptions.get(input.customerId)!, status: 'past_due' });
@@ -298,7 +317,12 @@ describe('billing (stripe)', () => {
   });
 
   it('rejects unsigned webhooks and ignores unknown customers', async () => {
-    await request(stripeApp.getHttpServer()).post('/webhooks/stripe-billing').set('Content-Type', 'application/json').set('Stripe-Signature', 't=1,v1=00').send('{}').expect(400);
+    await request(stripeApp.getHttpServer())
+      .post('/webhooks/stripe-billing')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', 't=1,v1=00')
+      .send('{}')
+      .expect(400);
     await webhook({ type: 'customer.updated', data: { object: { id: 'cus_nobody', object: 'customer' } } }).expect(200);
     // Not offered when billing runs on the simulated provider.
     await request(app.getHttpServer()).post('/webhooks/stripe-billing').send('{}').expect(404);

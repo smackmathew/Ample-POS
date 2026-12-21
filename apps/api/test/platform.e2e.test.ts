@@ -129,14 +129,19 @@ describe('modules', () => {
 
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
-    expect(titles).toEqual(['Business', 'Time clock']);
+    // Tools first, then Misc, and Business (setting the business up) at the bottom.
+    expect(titles).toEqual(['Time clock', 'Misc', 'Business']);
+    const items = (title: string, nav: { body: { sections: { title: string; items: { label: string }[] }[] } }) =>
+      nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
+    expect(items('Business', ownerNav)).toEqual(['Business details', 'Locations & taxes', 'Billing', 'Import & export']);
+    expect(items('Misc', ownerNav)).toEqual(['Tools', 'Devices', 'Team', 'Roles', 'Audit log', 'API & webhooks']);
 
-    // Staff can punch but not manage timecards, so they see only the clock link.
+    // Staff can punch but not manage timecards, so they see only the clock link; with none of Misc, that group is left out.
     const staff = await owner.invite(await Client.signIn(app), 'staff');
     const staffNav = await staff.get('/navigation').expect(200);
-    expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Business', 'Time clock']);
-    expect(staffNav.body.sections[0].items.map((i: { label: string }) => i.label)).toEqual(['Locations']);
-    expect(staffNav.body.sections[1].items.map((i: { label: string }) => i.label)).toEqual(['Clock in / out']);
+    expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Time clock', 'Business']);
+    expect(items('Business', staffNav)).toEqual(['Locations & taxes']);
+    expect(items('Time clock', staffNav)).toEqual(['Clock in / out']);
   });
 
   it('records module changes in the audit log and outbox', async () => {
@@ -173,9 +178,7 @@ describe('permissions and roles', () => {
   it('prevents members from granting access they do not hold', async () => {
     const owner = await Client.signIn(app);
     await owner.createBusiness();
-    const roleRes = await owner
-      .post('/roles', { name: 'Shift lead', permissions: ['members.read', 'members.manage', 'pos.sell'] })
-      .expect(201);
+    const roleRes = await owner.post('/roles', { name: 'Shift lead', permissions: ['members.read', 'members.manage', 'pos.sell'] }).expect(201);
     expect(roleRes.body.key).toBe('custom-shift-lead');
 
     const lead = await owner.invite(await Client.signIn(app), 'custom-shift-lead');
