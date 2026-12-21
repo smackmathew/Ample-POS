@@ -59,7 +59,7 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
   { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
   { group: 'Settings', label: 'Locations & taxes', path: '/locations' },
   { group: 'Team', label: 'Team', path: '/team', permission: 'members.read' },
-  { group: 'Settings', label: 'Roles', path: '/roles', permission: 'roles.manage' },
+  { group: 'Team', label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { group: 'Settings', label: 'Billing', path: '/billing', permission: 'billing.manage' },
   { group: 'Settings', label: 'Import & export', path: '/import', permission: 'data.manage' },
   { group: 'Settings', label: 'Audit log', path: '/audit', permission: 'audit.read' },
@@ -67,10 +67,10 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
 
 /** Page order within a group, where it matters; pages not listed keep their order after these. */
 const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
-  // The people first, then their hours and tasks.
-  Team: ['/team', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage'],
+  // The people and what they may do first, then their hours and tasks.
+  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage'],
   // The business's own setup first, then tool settings, with the record-keeping pages last.
-  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/roles', '/billing', '/import', '/developers', '/audit'],
+  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/billing', '/import', '/developers', '/audit'],
 };
 
 @Controller()
