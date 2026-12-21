@@ -130,18 +130,18 @@ describe('modules', () => {
 
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
-    // Grouped by job, cashier work first; groups with nothing in them are left out; Misc, then Settings at the bottom.
-    expect(titles).toEqual(['Checkout', 'Products', 'Customers', 'Payments & cash', 'Team', 'Misc', 'Settings']);
+    // Grouped by job, cashier work first, Settings at the bottom; empty groups (here Misc) are left out.
+    expect(titles).toEqual(['Checkout', 'Products', 'Customers', 'Payments & cash', 'Team', 'Settings']);
     type Nav = { body: { sections: { title: string; items: { label: string; moduleId?: string }[] }[] } };
     const items = (title: string, nav: Nav) => nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
     expect(items('Checkout', ownerNav)).toEqual(['Sales']);
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
     expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
     expect(items('Team', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists']);
-    expect(items('Misc', ownerNav)).toEqual(['Tools']);
     expect(items('Settings', ownerNav)).toEqual([
       'Business details',
       'Locations & taxes',
+      'Tools',
       'Receipts',
       'Devices',
       'Website sync',

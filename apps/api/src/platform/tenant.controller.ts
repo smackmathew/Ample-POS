@@ -23,7 +23,7 @@ const receiptSettingsBody = z.object({ footer: optionalText(300), phone: optiona
 
 /**
  * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
- * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc.
+ * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc, which is hidden while empty.
  */
 const NAV_GROUPS = ['Checkout', 'Products', 'Inventory', 'Customers', 'Payments & cash', 'Reports', 'Team', 'Misc', 'Settings'] as const;
 type NavGroup = (typeof NAV_GROUPS)[number];
@@ -53,7 +53,7 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
 
 /** Pages that are part of every business, not of a tool. */
 const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission?: string }[] = [
-  { group: 'Misc', label: 'Tools', path: '/tools', permission: 'modules.manage' },
+  { group: 'Settings', label: 'Tools', path: '/tools', permission: 'modules.manage' },
   { group: 'Settings', label: 'Devices', path: '/devices', permission: 'devices.manage' },
   { group: 'Settings', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
   { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
@@ -66,7 +66,7 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
 ];
 
 /** Settings lists the business's own pages first, then tool settings such as Receipts, with the record-keeping pages last. */
-const SETTINGS_ORDER = ['/business', '/locations', '/receipts', '/devices', '/sync', '/team', '/roles', '/billing', '/import', '/developers', '/audit'];
+const SETTINGS_ORDER = ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/team', '/roles', '/billing', '/import', '/developers', '/audit'];
 
 @Controller()
 export class TenantController {
