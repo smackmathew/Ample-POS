@@ -62,15 +62,15 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
   { group: 'Team', label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { group: 'Settings', label: 'Billing', path: '/billing', permission: 'billing.manage' },
   { group: 'Settings', label: 'Import & export', path: '/import', permission: 'data.manage' },
-  { group: 'Settings', label: 'Audit log', path: '/audit', permission: 'audit.read' },
+  { group: 'Team', label: 'Audit log', path: '/audit', permission: 'audit.read' },
 ];
 
 /** Page order within a group, where it matters; pages not listed keep their order after these. */
 const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
-  // The people and what they may do first, then their hours and tasks.
-  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage'],
-  // The business's own setup first, then tool settings, with the record-keeping pages last.
-  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/billing', '/import', '/developers', '/audit'],
+  // The people and what they may do first, then their hours and tasks, then the record of what they did.
+  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage', '/audit'],
+  // The business's own setup first, then tool settings, then billing and data.
+  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/billing', '/import', '/developers'],
 };
 
 @Controller()
