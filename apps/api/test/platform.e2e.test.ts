@@ -137,7 +137,7 @@ describe('modules', () => {
     expect(items('Checkout', ownerNav)).toEqual(['Sales']);
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
     expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
-    expect(items('Team', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists']);
+    expect(items('Team', ownerNav)).toEqual(['Team', 'Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists']);
     expect(items('Settings', ownerNav)).toEqual([
       'Business details',
       'Locations & taxes',
@@ -145,7 +145,6 @@ describe('modules', () => {
       'Receipts',
       'Devices',
       'Website sync',
-      'Team',
       'Roles',
       'Billing',
       'Import & export',

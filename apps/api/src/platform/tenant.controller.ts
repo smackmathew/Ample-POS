@@ -58,15 +58,20 @@ const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission
   { group: 'Settings', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
   { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
   { group: 'Settings', label: 'Locations & taxes', path: '/locations' },
-  { group: 'Settings', label: 'Team', path: '/team', permission: 'members.read' },
+  { group: 'Team', label: 'Team', path: '/team', permission: 'members.read' },
   { group: 'Settings', label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { group: 'Settings', label: 'Billing', path: '/billing', permission: 'billing.manage' },
   { group: 'Settings', label: 'Import & export', path: '/import', permission: 'data.manage' },
   { group: 'Settings', label: 'Audit log', path: '/audit', permission: 'audit.read' },
 ];
 
-/** Settings lists the business's own pages first, then tool settings such as Receipts, with the record-keeping pages last. */
-const SETTINGS_ORDER = ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/team', '/roles', '/billing', '/import', '/developers', '/audit'];
+/** Page order within a group, where it matters; pages not listed keep their order after these. */
+const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
+  // The people first, then their hours and tasks.
+  Team: ['/team', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage'],
+  // The business's own setup first, then tool settings, with the record-keeping pages last.
+  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/roles', '/billing', '/import', '/developers', '/audit'],
+};
 
 @Controller()
 export class TenantController {
@@ -147,8 +152,10 @@ export class TenantController {
     for (const { group, label, path, permission } of BUSINESS_PAGES) {
       if (visible({ permission })) groups.get(group)!.push({ label, path });
     }
-    const rank = (path: string) => (SETTINGS_ORDER.includes(path) ? SETTINGS_ORDER.indexOf(path) : SETTINGS_ORDER.length);
-    groups.get('Settings')!.sort((a, b) => rank(a.path) - rank(b.path));
+    for (const [group, order] of Object.entries(GROUP_ORDER) as [NavGroup, string[]][]) {
+      const rank = (path: string) => (order.includes(path) ? order.indexOf(path) : order.length);
+      groups.get(group)!.sort((a, b) => rank(a.path) - rank(b.path));
+    }
     return {
       sections: NAV_GROUPS.map((title) => ({ title, items: groups.get(title)! })).filter((s) => s.items.length > 0),
     };
