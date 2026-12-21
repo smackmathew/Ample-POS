@@ -22,7 +22,7 @@ const optionalText = (max: number) =>
 const receiptSettingsBody = z.object({ footer: optionalText(300), phone: optionalText(40), website: optionalText(200) });
 
 /**
- * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours, Misc, and Settings last.
+ * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
  * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc.
  */
 const NAV_GROUPS = ['Checkout', 'Products', 'Inventory', 'Customers', 'Payments & cash', 'Reports', 'Team', 'Misc', 'Settings'] as const;
@@ -45,6 +45,8 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/clock': 'Team',
   '/timecards': 'Team',
   '/schedule': 'Team',
+  '/tasks': 'Team',
+  '/tasks/manage': 'Team',
   '/receipts': 'Settings',
 };
 

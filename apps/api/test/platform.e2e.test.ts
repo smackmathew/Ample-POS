@@ -125,7 +125,7 @@ describe('modules', () => {
   it('builds navigation from enabled modules and the member’s permissions', async () => {
     const owner = await Client.signIn(app);
     await owner.createBusiness();
-    for (const m of ['catalog', 'pos', 'customers', 'gift-cards', 'time-clock', 'scheduling']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
+    for (const m of ['catalog', 'pos', 'customers', 'gift-cards', 'time-clock', 'scheduling', 'tasks']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
 
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
@@ -136,7 +136,7 @@ describe('modules', () => {
     expect(items('Checkout', ownerNav)).toEqual(['Sales']);
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
     expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
-    expect(items('Team', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Schedule']);
+    expect(items('Team', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists']);
     expect(items('Misc', ownerNav)).toEqual(['Tools', 'Devices', 'API & webhooks']);
     expect(items('Settings', ownerNav)).toEqual([
       'Business details',
@@ -157,7 +157,7 @@ describe('modules', () => {
     const staff = await owner.invite(await Client.signIn(app), 'staff');
     const staffNav = await staff.get('/navigation').expect(200);
     expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Checkout', 'Products', 'Customers', 'Team', 'Settings']);
-    expect(items('Team', staffNav)).toEqual(['Clock in / out', 'Schedule']);
+    expect(items('Team', staffNav)).toEqual(['Clock in / out', 'Schedule', 'Today’s tasks']);
     expect(items('Settings', staffNav)).toEqual(['Locations & taxes']);
   });
 
