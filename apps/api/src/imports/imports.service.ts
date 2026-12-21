@@ -59,9 +59,21 @@ export interface Planned {
  */
 /** How long the request that starts an import waits for it (the website gives up on a request after 30 seconds). */
 const COMMIT_WAIT_MS = 20_000;
-/** A run that started this long ago and never finished was cut off (Ample POS restarted); it can be run again. */
-const STALE_RUN = '60 minutes';
-const STALE_RUN_MS = 60 * 60_000;
+/**
+ * A running import touches its heartbeat this often. One whose heartbeat is
+ * older than STALE_RUN was cut off (Ample POS restarted, for an update for
+ * example): nothing from it was saved, and it can be run again.
+ */
+const HEARTBEAT_MS = 30_000;
+const STALE_RUN = '2 minutes';
+const STALE_RUN_MS = 2 * 60_000;
+export const INTERRUPTED_ERROR = 'Ample POS restarted while this import ran (an update, for example). Nothing from it was saved; run it again.';
+
+/** Still marked running, but its heartbeat stopped: the process running it is gone. */
+function cutOff(b: { status: string; startedAt: Date | null; heartbeatAt: Date | null }) {
+  const alive = b.heartbeatAt ?? b.startedAt;
+  return b.status === 'running' && !!alive && Date.now() - alive.getTime() > STALE_RUN_MS;
+}
 
 type CommitResult = Record<string, number | string[] | { line: number; error: string }[]> & { failures: { line: number; error: string }[] };
 
@@ -202,11 +214,11 @@ export class ImportsService {
     const [claimed] = await this.inOwnTransaction(ctx, () =>
       this.db.tx
         .update(schema.importBatches)
-        .set({ status: 'running', startedAt: new Date(), error: null })
+        .set({ status: 'running', startedAt: new Date(), heartbeatAt: new Date(), error: null })
         .where(
           and(
             eq(schema.importBatches.id, id),
-            sql`(${schema.importBatches.status} = 'preview' or (${schema.importBatches.status} = 'running' and ${schema.importBatches.startedAt} < now() - ${STALE_RUN}::interval))`,
+            sql`(${schema.importBatches.status} = 'preview' or (${schema.importBatches.status} = 'running' and coalesce(${schema.importBatches.heartbeatAt}, ${schema.importBatches.startedAt}) < now() - ${STALE_RUN}::interval))`,
           ),
         )
         .returning({ id: schema.importBatches.id }),
@@ -223,13 +235,15 @@ export class ImportsService {
   /** Where an import is: running, done (with what it did), or back at preview with why it stopped. */
   async status(id: string) {
     const b = await this.find(id);
-    const interrupted = b.status === 'running' && b.startedAt && Date.now() - b.startedAt.getTime() > STALE_RUN_MS;
+    const interrupted = cutOff(b);
     return {
       id: b.id,
       status: interrupted ? ('preview' as const) : b.status,
       startedAt: b.startedAt,
       committedAt: b.committedAt,
-      error: interrupted ? 'The import stopped before it finished (Ample POS restarted). Nothing was saved; run it again.' : b.error,
+      error: interrupted ? INTERRUPTED_ERROR : b.error,
+      // Tells the Assistant it can start this part again by itself.
+      ...(interrupted ? { interrupted: true } : {}),
       ...(b.status === 'committed' ? { result: { ...b.stats, failures: b.failures ?? [] } } : {}),
     };
   }
@@ -237,11 +251,25 @@ export class ImportsService {
   private canStart(b: Batch) {
     if (!b.rows) return false;
     if (b.status === 'preview') return true;
-    return b.status === 'running' && !!b.startedAt && Date.now() - b.startedAt.getTime() > STALE_RUN_MS;
+    return cutOff(b);
   }
 
   /** Never rejects: a failure puts the import back to preview with the reason, and is handed back. */
   private async runInBackground(ctx: RequestContext, id: string): Promise<{ result: CommitResult } | { error: unknown }> {
+    // While the import's own transaction works, show it's alive from a separate one. Only a
+    // run still marked running is touched, so a tick after it finished changes nothing.
+    const beat = setInterval(
+      () => {
+        this.inOwnTransaction(ctx, () =>
+          this.db.tx
+            .update(schema.importBatches)
+            .set({ heartbeatAt: new Date() })
+            .where(and(eq(schema.importBatches.id, id), eq(schema.importBatches.status, 'running'))),
+        ).catch(() => undefined);
+      },
+      Number(process.env.IMPORT_HEARTBEAT_MS ?? HEARTBEAT_MS),
+    );
+    beat.unref();
     try {
       return { result: await this.inOwnTransaction(ctx, () => this.commitNow(id)) };
     } catch (error) {
@@ -252,6 +280,8 @@ export class ImportsService {
           .where(eq(schema.importBatches.id, id)),
       ).catch(() => undefined);
       return { error };
+    } finally {
+      clearInterval(beat);
     }
   }
 

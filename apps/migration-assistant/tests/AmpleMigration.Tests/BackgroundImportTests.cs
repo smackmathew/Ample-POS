@@ -26,6 +26,55 @@ public class BackgroundImportTests
     private static AmpleClient Client(Answers answers) =>
         new("https://amplepos.net", "key", answers) { CheckEvery = TimeSpan.FromMilliseconds(1), CheckWait = TimeSpan.FromMilliseconds(50) };
 
+    private const string Interrupted = """{"status":"preview","interrupted":true,"error":"Ample POS restarted while this import ran (an update, for example). Nothing from it was saved; run it again."}""";
+
+    [Fact]
+    public async Task A_run_cut_off_by_a_restart_is_told_apart_from_a_failure()
+    {
+        var answers = new Answers((HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""), (HttpStatusCode.OK, Interrupted));
+        using var client = Client(answers);
+        var e = await Assert.ThrowsAsync<ImportInterruptedException>(() => client.CommitAsync("b1"));
+        Assert.Equal("Ample POS restarted while this import ran (an update, for example). Nothing from it was saved; run it again.", e.Message);
+    }
+
+    [Fact]
+    public async Task The_migration_starts_a_part_again_after_a_restart_and_finishes_it()
+    {
+        var answers = new Answers(
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""),
+            (HttpStatusCode.OK, Interrupted),
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""),
+            (HttpStatusCode.OK, """{"status":"committed","result":{"created":20000,"updated":0,"failed":0,"failures":[]}}"""));
+        using var client = Client(answers);
+        var file = new UploadedFile(new ImportFile("products", "QuickBooks POS items", "", 20000)) { Preview = new Preview("b1", new PreviewCounts(20000, 20000, 0, 0)) };
+        var log = new List<string>();
+        await new Migration(client).CommitAsync([file], new SyncProgress(log));
+        Assert.Equal(new CommitResult(20000, 0, 0), file.Result);
+        Assert.Null(file.Error);
+        Assert.Contains(log, l => l.Contains("Ample POS restarted while this ran") && l.Contains("Starting it again"));
+        Assert.Equal(2, answers.Asked.Count(a => a == "POST /api/imports/b1/commit"));
+    }
+
+    [Fact]
+    public async Task The_migration_stops_after_restarting_a_part_twice()
+    {
+        var answers = new Answers(
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""), (HttpStatusCode.OK, Interrupted),
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""), (HttpStatusCode.OK, Interrupted),
+            (HttpStatusCode.Accepted, """{"status":"running","id":"b1"}"""), (HttpStatusCode.OK, Interrupted));
+        using var client = Client(answers);
+        var file = new UploadedFile(new ImportFile("products", "QuickBooks POS items", "", 1)) { Preview = new Preview("b1", new PreviewCounts(1, 1, 0, 0)) };
+        var e = await Assert.ThrowsAsync<AmpleException>(() => new Migration(client).CommitAsync([file]));
+        Assert.StartsWith("QuickBooks POS items: Ample POS restarted while this import ran", e.Message);
+        Assert.Equal(3, answers.Asked.Count(a => a == "POST /api/imports/b1/commit"));
+    }
+
+    /// <summary>Reports straight away (Progress&lt;T&gt; posts later, on another thread).</summary>
+    private sealed class SyncProgress(List<string> log) : IProgress<string>
+    {
+        public void Report(string value) => log.Add(value);
+    }
+
     [Fact]
     public async Task A_small_import_answers_straight_away()
     {
