@@ -20,7 +20,14 @@ export async function toggleModule(tenantId: string, moduleId: string, enabled: 
 /** The address fields of a form, or null when they were left blank. */
 function addressFrom(form: FormData) {
   const field = (k: string) => String(form.get(k) ?? '').trim();
-  const address = { line1: field('line1'), line2: field('line2'), city: field('city'), state: field('state'), postalCode: field('postalCode'), country: field('country') || 'US' };
+  const address = {
+    line1: field('line1'),
+    line2: field('line2'),
+    city: field('city'),
+    state: field('state'),
+    postalCode: field('postalCode'),
+    country: field('country') || 'US',
+  };
   return address.line1 || address.city || address.postalCode ? address : null;
 }
 
@@ -107,5 +114,15 @@ export async function saveRole(tenantId: string, roleId: string | null, _: Actio
     await api(roleId ? `/roles/${roleId}` : '/roles', { tenantId, method: roleId ? 'PATCH' : 'POST', body });
     revalidatePath(`/b/${tenantId}/roles`);
     return { ok: roleId ? 'Role updated' : 'Role created' };
+  });
+}
+
+export async function renameBusiness(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  const name = str(form, 'name');
+  if (!name) return { error: 'Enter the business name' };
+  return attempt(async () => {
+    await api('/tenant', { tenantId, method: 'PATCH', body: { name } });
+    revalidatePath(`/b/${tenantId}`, 'layout');
+    return { ok: 'Business name saved' };
   });
 }

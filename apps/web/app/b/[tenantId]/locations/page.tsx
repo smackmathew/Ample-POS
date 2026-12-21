@@ -14,7 +14,7 @@ export default async function LocationsPage({ params }: { params: Promise<{ tena
 
   return (
     <div className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">Locations</h1>
+      <h1 className="text-2xl font-semibold">Locations &amp; taxes</h1>
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
         <thead className="text-left text-stone-500">

@@ -10,13 +10,13 @@ export default async function ModuleSection({ params }: { params: Promise<{ tena
     api<{ sections: NavSection[] }>('/navigation', { tenantId }),
     api<ModuleSummary[]>('/modules', { tenantId }),
   ]);
-  const owner = nav.sections.find((s) => s.moduleId && s.items.some((i) => i.path === path));
-  const mod = owner && modules.find((m) => m.id === owner.moduleId);
+  const item = nav.sections.flatMap((s) => s.items).find((i) => i.path === path && i.moduleId);
+  const mod = item && modules.find((m) => m.id === item.moduleId);
   if (!mod) notFound();
 
   return (
     <div className="max-w-xl">
-      <h1 className="text-2xl font-semibold">{owner!.items.find((i) => i.path === path)!.label}</h1>
+      <h1 className="text-2xl font-semibold">{item!.label}</h1>
       <p className="mt-2 text-stone-600">
         {mod.name} is turned on for this business. Its screens arrive in build phase {mod.phase}.
       </p>
