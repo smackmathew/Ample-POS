@@ -55,6 +55,9 @@ public sealed class Migration(AmpleClient ample)
 
     private static string Elapsed(TimeSpan t) => t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{(int)t.TotalSeconds} s";
 
+    /// <summary>How many times a part is started again after Ample POS restarted under it.</summary>
+    public int MaxRestarts { get; init; } = 2;
+
     public async Task CommitAsync(IEnumerable<UploadedFile> files, IProgress<string>? progress = null, CancellationToken cancel = default)
     {
         foreach (var u in files.Where(f => f.Preview is not null && f.Result is null))
@@ -66,7 +69,20 @@ public sealed class Migration(AmpleClient ample)
                 // A big file runs on Ample POS for a few minutes; say it's still going.
                 var name = u.File.Name;
                 var running = new Progress<TimeSpan>(t => progress?.Report($"Importing {name}… still working ({Elapsed(t)}). Big files take a few minutes."));
-                u.Result = await ample.CommitAsync(u.Preview!.BatchId, running, cancel);
+                // Ample POS restarting (an update, for example) cuts a run off without saving
+                // anything; start that part again, a couple of times at most.
+                for (var restarts = 0; ; restarts++)
+                {
+                    try
+                    {
+                        u.Result = await ample.CommitAsync(u.Preview!.BatchId, running, cancel);
+                        break;
+                    }
+                    catch (ImportInterruptedException) when (restarts < MaxRestarts)
+                    {
+                        progress?.Report($"{name}: Ample POS restarted while this ran (nothing was saved). Starting it again…");
+                    }
+                }
                 if (u.Result.Seconds is { } seconds) progress?.Report($"{name}: done in {Elapsed(TimeSpan.FromSeconds(seconds))} on Ample POS.");
                 foreach (var note in u.Result.Notes ?? []) progress?.Report($"{name}: {note}");
             }

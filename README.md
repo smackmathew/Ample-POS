@@ -683,6 +683,12 @@ a business's data in from another system, starting with **QuickBooks POS**.
   Items with an attribute or size become variants of one product.
 - **Stock:** quantities are set (not added) at the chosen location, as one stock
   adjustment.
+- **Big imports** run in the background, in one transaction, so a run that's
+  cut off saves nothing. A running import touches a heartbeat every 30
+  seconds; if Ample POS restarts under it (an update, for example), the
+  heartbeat stops and within two minutes the import is back at preview, saying
+  so, and can be run again. The Migration Assistant (1.0.16 and later) starts
+  that part again by itself, up to twice.
 - **Undo:** each import records what it created and the values it changed
   (`import_batch_items`), so it can be undone. New products are archived and
   their barcodes freed, changed values restored, the stock adjustment reversed,

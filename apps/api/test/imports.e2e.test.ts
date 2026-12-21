@@ -231,8 +231,17 @@ describe('importing from QuickBooks POS', () => {
     const codes = Array.from({ length: 1200 }, (_, i) => (i === 700 ? 'VOID00000001' : `BULK${String(i).padStart(8, '0')}`));
     const csv = ['Gift Card #,Balance', ...codes.map((c, i) => `${c},${(i % 50) + 1}.00`)].join('\n');
     const pg = (await owner.post('/imports', { kind: 'gift_cards', source: 'qbpos', fileName: 'many.csv', csv }).expect(201)).body;
-    const result = (await owner.post(`/imports/${pg.batch.id}/commit`).expect(200)).body;
+    // A heartbeat every 50 ms: it keeps beating while the import's own transaction works.
+    process.env.IMPORT_HEARTBEAT_MS = '50';
+    let result;
+    try {
+      result = (await owner.post(`/imports/${pg.batch.id}/commit`).expect(200)).body;
+    } finally {
+      delete process.env.IMPORT_HEARTBEAT_MS;
+    }
     expect(result).toMatchObject({ created: 1199, updated: 0, failed: 1 });
+    const [beat] = await adminSql()`select heartbeat_at > started_at + interval '100 milliseconds' as beat from import_batches where id = ${pg.batch.id}`;
+    expect(beat).toEqual({ beat: true });
     expect(result.failures).toEqual([{ line: 702, error: 'This gift card was voided in Ample POS' }]);
     const balance = async (code: string) => (await owner.get(`/gift-cards/balance?code=${code}`).expect(200)).body;
     // Rows on both sides of the bad one, in the same group, were kept.
@@ -283,6 +292,29 @@ describe('importing from QuickBooks POS', () => {
     } finally {
       delete process.env.IMPORT_COMMIT_WAIT_MS;
     }
+  });
+
+  it('knows within minutes that a run was cut off by a restart, and lets it run again', async () => {
+    const { owner, store } = await shop();
+    const preview = (
+      await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: QB_ITEMS, locationId: store.id }).expect(201)
+    ).body;
+    const sql = adminSql();
+    const status = async () => (await owner.get(`/imports/${preview.batch.id}/status`).expect(200)).body;
+
+    // Started hours ago but still beating: a long import that's alive. It isn't run a second time.
+    await sql`update import_batches set status = 'running', started_at = now() - interval '3 hours', heartbeat_at = now() - interval '10 seconds' where id = ${preview.batch.id}`;
+    expect(await status()).toMatchObject({ status: 'running', error: null });
+    expect((await status()).interrupted).toBeUndefined();
+    await owner.post(`/imports/${preview.batch.id}/commit`).expect(409);
+
+    // Its heartbeat stopped a few minutes ago: the process running it is gone.
+    await sql`update import_batches set heartbeat_at = now() - interval '3 minutes' where id = ${preview.batch.id}`;
+    const cut = await status();
+    expect(cut).toMatchObject({ status: 'preview', interrupted: true });
+    expect(cut.error).toMatch(/restarted while this import ran/);
+    expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(200)).body).toMatchObject({ created: 3, failed: 1 });
+    expect(await status()).toMatchObject({ status: 'committed', error: null });
   });
 
   it('imports an Excel workbook straight from QuickBooks POS, dates included', async () => {

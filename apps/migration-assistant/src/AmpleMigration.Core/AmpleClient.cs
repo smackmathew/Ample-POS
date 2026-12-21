@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 
 namespace AmpleMigration;
 
-public sealed class AmpleException(string message, HttpStatusCode? status = null) : Exception(message)
+public class AmpleException(string message, HttpStatusCode? status = null) : Exception(message)
 {
     public HttpStatusCode? Status { get; } = status;
 }
@@ -15,6 +15,9 @@ public sealed record Pairing(string ApiKey, string TenantId, string BusinessName
 public sealed record Location(string Id, string Name, DateTime? ArchivedAt);
 public sealed record PreviewCounts(int Rows, int Create, int Update, int Error);
 public sealed record Preview(string BatchId, PreviewCounts Counts);
+/// <summary>Ample POS restarted while the import ran (an update, for example): nothing was saved, and it can be run again.</summary>
+public sealed class ImportInterruptedException(string message) : AmpleException(message);
+
 public sealed record CommitResult(int Created, int Updated, int Failed)
 {
     /// <summary>How long Ample POS took, in seconds.</summary>
@@ -148,7 +151,8 @@ public sealed class AmpleClient : IDisposable
                     var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
                     var why = (error ?? "The import stopped before it finished.").TrimEnd();
                     if (!why.EndsWith('.') && !why.EndsWith('!') && !why.EndsWith('?')) why += ".";
-                    throw new AmpleException($"{why} Nothing from it was saved.");
+                    if (root.TryGetProperty("interrupted", out var cut) && cut.ValueKind == JsonValueKind.True) throw new ImportInterruptedException(why);
+                    throw new AmpleException(why.Contains("Nothing from it was saved", StringComparison.Ordinal) ? why : $"{why} Nothing from it was saved.");
             }
         }
     }

@@ -965,6 +965,8 @@ export const importBatches = pgTable('import_batches', {
   undoneAt: timestamp('undone_at', { withTimezone: true }),
   // A run in the background: when it started, why it last failed, and the rows it couldn't import.
   startedAt: timestamp('started_at', { withTimezone: true }),
+  // Touched while the run is alive; a run that stops touching it was cut off.
+  heartbeatAt: timestamp('heartbeat_at', { withTimezone: true }),
   error: text('error'),
   failures: jsonb('failures').$type<{ line: number; error: string }[] | null>(),
 });
