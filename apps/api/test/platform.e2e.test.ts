@@ -125,7 +125,8 @@ describe('modules', () => {
   it('builds navigation from enabled modules and the member’s permissions', async () => {
     const owner = await Client.signIn(app);
     await owner.createBusiness();
-    for (const m of ['catalog', 'pos', 'customers', 'gift-cards', 'time-clock', 'scheduling', 'tasks']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
+    await owner.put('/billing/website', { addon: 'simple' }).expect(200);
+    for (const m of ['catalog', 'pos', 'customers', 'gift-cards', 'time-clock', 'scheduling', 'tasks', 'ecommerce-sync']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
 
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
@@ -142,6 +143,7 @@ describe('modules', () => {
       'Business details',
       'Locations & taxes',
       'Receipts',
+      'Website sync',
       'Team',
       'Roles',
       'Billing',
