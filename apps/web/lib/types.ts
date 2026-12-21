@@ -55,8 +55,8 @@ export interface PlanInfo {
 
 export interface NavSection {
   title: string;
-  moduleId?: string;
-  items: { label: string; path: string }[];
+  /** Each item names the tool it belongs to, if any; a group can hold pages of several tools. */
+  items: { label: string; path: string; moduleId?: string }[];
 }
 
 export interface ModuleSummary {

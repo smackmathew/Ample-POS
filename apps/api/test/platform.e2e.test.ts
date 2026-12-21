@@ -125,23 +125,39 @@ describe('modules', () => {
   it('builds navigation from enabled modules and the member’s permissions', async () => {
     const owner = await Client.signIn(app);
     await owner.createBusiness();
-    await owner.put('/modules/time-clock', { enabled: true }).expect(200);
+    for (const m of ['catalog', 'pos', 'customers', 'gift-cards', 'time-clock']) await owner.put(`/modules/${m}`, { enabled: true }).expect(200);
 
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
-    // Tools first, then Misc, and Business (setting the business up) at the bottom.
-    expect(titles).toEqual(['Time clock', 'Misc', 'Business']);
-    const items = (title: string, nav: { body: { sections: { title: string; items: { label: string }[] }[] } }) =>
-      nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
-    expect(items('Business', ownerNav)).toEqual(['Business details', 'Locations & taxes', 'Billing', 'Import & export']);
-    expect(items('Misc', ownerNav)).toEqual(['Tools', 'Devices', 'Team', 'Roles', 'Audit log', 'API & webhooks']);
+    // Grouped by job, cashier work first; groups with nothing in them are left out; Misc, then Settings at the bottom.
+    expect(titles).toEqual(['Checkout', 'Products', 'Customers', 'Payments & cash', 'Misc', 'Settings']);
+    type Nav = { body: { sections: { title: string; items: { label: string; moduleId?: string }[] }[] } };
+    const items = (title: string, nav: Nav) => nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
+    expect(items('Checkout', ownerNav)).toEqual(['Sales']);
+    expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
+    expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
+    expect(items('Misc', ownerNav)).toEqual(['Clock in / out', 'Timecards', 'Tools', 'Devices', 'API & webhooks']);
+    expect(items('Settings', ownerNav)).toEqual([
+      'Business details',
+      'Locations & taxes',
+      'Receipts',
+      'Team',
+      'Roles',
+      'Billing',
+      'Import & export',
+      'Audit log',
+    ]);
+    // Tool pages say which tool they belong to; the business's own pages don't.
+    const all = (ownerNav as Nav).body.sections.flatMap((s) => s.items);
+    expect(all.find((i) => i.label === 'Gift cards')!.moduleId).toBe('gift-cards');
+    expect(all.find((i) => i.label === 'Team')!.moduleId).toBeUndefined();
 
-    // Staff can punch but not manage timecards, so they see only the clock link; with none of Misc, that group is left out.
+    // Staff see only what their role allows.
     const staff = await owner.invite(await Client.signIn(app), 'staff');
     const staffNav = await staff.get('/navigation').expect(200);
-    expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Time clock', 'Business']);
-    expect(items('Business', staffNav)).toEqual(['Locations & taxes']);
-    expect(items('Time clock', staffNav)).toEqual(['Clock in / out']);
+    expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Checkout', 'Products', 'Customers', 'Misc', 'Settings']);
+    expect(items('Misc', staffNav)).toEqual(['Clock in / out']);
+    expect(items('Settings', staffNav)).toEqual(['Locations & taxes']);
   });
 
   it('records module changes in the audit log and outbox', async () => {

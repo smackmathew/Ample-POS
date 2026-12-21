@@ -87,7 +87,7 @@ describe('billing (simulated)', () => {
     expect((await manager.get('/tenant').expect(200)).body.billing.standing).toBe('trial');
 
     const nav = (await owner.get('/navigation').expect(200)).body.sections
-      .find((s: { title: string }) => s.title === 'Business')
+      .find((s: { title: string }) => s.title === 'Settings')
       .items.map((i: { label: string }) => i.label);
     expect(nav).toContain('Billing');
   });
