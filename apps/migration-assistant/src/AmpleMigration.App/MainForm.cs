@@ -435,10 +435,18 @@ public sealed class MainForm : Form
         uploaded = await new Migration(client).PreviewAsync(Migration.Files(data, readOptions), (location.SelectedItem as Choice)?.Id, new Progress<string>(Log), token);
         ShowResults();
         import.Enabled = Migration.CanImport(uploaded);
-        Log("Previews are ready. Check the numbers, then choose Import everything.");
-        statusDetail.Text = import.Enabled
-            ? "Previews are ready. Check the numbers, then choose the green Import everything."
-            : "Nothing could be previewed: see the Status column, or Show details.";
+        var missing = Migration.NotPreviewed(uploaded);
+        if (missing.Count == 0)
+        {
+            Log("Previews are ready. Check the numbers, then choose Import everything.");
+            statusDetail.Text = "Previews are ready. Check the numbers, then choose the green Import everything.";
+        }
+        else
+        {
+            var names = string.Join(", ", missing.Select(m => m.File.Name));
+            Log($"{missing.Count} of {uploaded.Count} parts couldn’t be previewed: {names}. Import everything sends them again first.");
+            statusDetail.Text = $"{missing.Count} part(s) couldn’t be previewed (in red below). Import everything sends them again before importing them.";
+        }
     }
 
     private async Task ImportAll(CancellationToken token)

@@ -689,6 +689,14 @@ a business's data in from another system, starting with **QuickBooks POS**.
   heartbeat stops and within two minutes the import is back at preview, saying
   so, and can be run again. The Migration Assistant (1.0.16 and later) starts
   that part again by itself, up to twice.
+- **Parts that can't be previewed** (Ample POS briefly unavailable, answering
+  502, 503 or 504) are sent again by the Migration Assistant (1.0.17 and
+  later) up to three times. One that still fails is named in the log, and
+  *Import everything* sends it again before importing it, so no part is left
+  out quietly.
+- **Items with vendors** (Purchase orders on) are saved in groups of 500 like
+  other items: missing vendors are created, and each item's vendor, part
+  number and cost are set as its main supplier together.
 - **Undo:** each import records what it created and the values it changed
   (`import_batch_items`), so it can be undone. New products are archived and
   their barcodes freed, changed values restored, the stock adjustment reversed,
