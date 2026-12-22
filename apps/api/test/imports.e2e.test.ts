@@ -218,6 +218,18 @@ describe('importing from QuickBooks POS', () => {
     expect((await owner.get('/reports/sales?from=2024-03-01&to=2024-03-31').expect(200)).body.totals.salesCount).toBe(0);
   });
 
+  it('drops stray NUL characters from old records instead of failing the file', async () => {
+    const { owner, store } = await shop();
+    const history = 'Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer\n2001,3/14/2024,1001,Rain\u0000 Jacket,1,129.00,10.32,Ana\u0000';
+    const ps = (await owner.post('/imports', { kind: 'sales', source: 'qbpos', fileName: 'sales.csv', csv: history, locationId: store.id }).expect(201)).body;
+    expect(ps.planned[0]).toMatchObject({ action: 'create', label: '2024-03-14 · 1 × Rain Jacket · $129.00' });
+    expect((await owner.post(`/imports/${ps.batch.id}/commit`).expect(200)).body).toMatchObject({ created: 1, failed: 0 });
+    const items = `Item Number,Item Name,Regular Price\nN1,Mug\u0000,3.00`;
+    const pi = (await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: items }).expect(201)).body;
+    await owner.post(`/imports/${pi.batch.id}/commit`).expect(200);
+    expect(JSON.stringify((await owner.get('/catalog/lookup?code=N1').expect(200)).body)).toContain('"Mug"');
+  });
+
   it('undoes every import at once, newest first, so the data can be imported fresh', async () => {
     const { owner, store } = await shop();
     const kept = (await owner.post('/customers', { name: 'Walk-in Wanda' }).expect(201)).body;
