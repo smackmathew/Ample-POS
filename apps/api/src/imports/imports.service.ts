@@ -75,6 +75,18 @@ function cutOff(b: { status: string; startedAt: Date | null; heartbeatAt: Date |
   return b.status === 'running' && !!alive && Date.now() - alive.getTime() > STALE_RUN_MS;
 }
 
+export interface UndoAllRun {
+  status: 'running' | 'done' | 'failed';
+  total: number;
+  undone: number;
+  kept: number;
+  error: string | null;
+  startedAt: Date;
+  finishedAt: Date | null;
+}
+/** Undo all, per business, in this process. Lost on a restart; each import done so far stays undone. */
+const undoAllRuns = new Map<string, UndoAllRun>();
+
 type CommitResult = Record<string, number | string[] | { line: number; error: string }[]> & { failures: { line: number; error: string }[] };
 
 @Injectable()
@@ -285,6 +297,57 @@ export class ImportsService {
     }
   }
 
+  /**
+   * Undoes every finished import, newest first, each in its own transaction, in the
+   * background (tens of thousands of rows take minutes). Each import is done or not
+   * done on its own, so one cut off by a restart can be finished by starting again.
+   */
+  async undoAll() {
+    const { tenantId } = currentTenant();
+    const now = undoAllRuns.get(tenantId);
+    if (now?.status === 'running') return now;
+    const b = schema.importBatches;
+    const running = (await this.db.tx.select().from(b).where(eq(b.status, 'running'))).filter((r) => !cutOff(r));
+    if (running.length) throw new ConflictException('An import is running. Wait for it to finish, then undo everything.');
+    const todo = await this.db.tx.select({ id: b.id }).from(b).where(eq(b.status, 'committed')).orderBy(desc(b.committedAt), desc(b.createdAt));
+    const run: UndoAllRun = { status: todo.length ? 'running' : 'done', total: todo.length, undone: 0, kept: 0, error: null, startedAt: new Date(), finishedAt: null };
+    if (!todo.length) run.finishedAt = new Date();
+    undoAllRuns.set(tenantId, run);
+    if (!todo.length) return run;
+    await this.events.audit('import.undo_all_started', { type: 'import', id: tenantId }, { imports: todo.length });
+    const ctx = currentContext();
+    void (async () => {
+      for (const { id } of todo) {
+        try {
+          const r = await this.inOwnTransaction(ctx, () => this.undo(id));
+          run.undone++;
+          run.kept += r.kept;
+        } catch (error) {
+          // Already undone (by hand, alongside): nothing to do for it.
+          if (error instanceof ConflictException) {
+            run.total--;
+            continue;
+          }
+          run.status = 'failed';
+          run.error = friendly(error);
+          run.finishedAt = new Date();
+          return;
+        }
+      }
+      run.status = 'done';
+      run.finishedAt = new Date();
+    })();
+    return run;
+  }
+
+  /** Where Undo all is for this business, and how many finished imports are left to undo. */
+  async undoAllStatus() {
+    const { tenantId } = currentTenant();
+    const b = schema.importBatches;
+    const [row] = await this.db.tx.select({ n: sql<number>`count(*)::int` }).from(b).where(eq(b.status, 'committed'));
+    return { run: undoAllRuns.get(tenantId) ?? null, remaining: row?.n ?? 0 };
+  }
+
   /** Runs `fn` in a new transaction as the same person and business as the request that started it. */
   private inOwnTransaction<T>(ctx: RequestContext, fn: () => Promise<T>): Promise<T> {
     return this.db.pool.transaction(async (tx) => {
@@ -337,6 +400,14 @@ export class ImportsService {
     const batch = await this.find(id);
     if (batch.status !== 'committed') throw new ConflictException('Only a finished import can be undone');
     const tx = this.db.tx;
+    // Claimed first: the row stays locked until this transaction ends, so a second undo of
+    // the same import (a double click, or Undo all running alongside) waits, then finds it done.
+    const [claimed] = await tx
+      .update(schema.importBatches)
+      .set({ status: 'undone', undoneAt: new Date() })
+      .where(and(eq(schema.importBatches.id, id), eq(schema.importBatches.status, 'committed')))
+      .returning({ id: schema.importBatches.id });
+    if (!claimed) throw new ConflictException('Only a finished import can be undone');
     const items = await tx.select().from(schema.importBatchItems).where(eq(schema.importBatchItems.batchId, id)).orderBy(desc(schema.importBatchItems.id));
     let kept = 0;
 
@@ -353,7 +424,8 @@ export class ImportsService {
       }
     }
 
-    for (const item of await this.undoItemsTogether(items)) {
+    const rest = await this.undoItemsTogether(items);
+    for (const item of rest.filter((i) => !(i.entityType === 'customer' && i.action === 'created'))) {
       const before = item.before ?? {};
       switch (`${item.entityType}:${item.action}`) {
         case 'barcode:created':
@@ -377,15 +449,6 @@ export class ImportsService {
             .set({ ...(before as object), updatedAt: new Date() })
             .where(eq(schema.products.id, item.entityId));
           break;
-        case 'customer:created': {
-          // Keep customers who have bought something since the import.
-          const [{ n }] = (await tx.execute<{ n: number }>(sql`select count(*)::int as n from sales where customer_id = ${item.entityId}`)) as unknown as [
-            { n: number },
-          ];
-          if (n > 0) kept++;
-          else await tx.delete(schema.customers).where(eq(schema.customers.id, item.entityId));
-          break;
-        }
         case 'customer:updated':
           await tx
             .update(schema.customers)
@@ -476,8 +539,19 @@ export class ImportsService {
           break;
       }
     }
+    // New customers go last (their balances and points went back above), a thousand at a
+    // time. Customers who have bought something since the import are kept.
+    const c = schema.customers;
+    const newCustomers = rest.filter((i) => i.entityType === 'customer' && i.action === 'created').map((i) => i.entityId);
+    for (let i = 0; i < newCustomers.length; i += 1000) {
+      const chunk = newCustomers.slice(i, i + 1000);
+      const gone = await tx
+        .delete(c)
+        .where(and(inArray(c.id, chunk), sql`not exists (select 1 from sales s where s.customer_id = ${c.id})`))
+        .returning({ id: c.id });
+      kept += chunk.length - gone.length;
+    }
     if (batch.kind === 'sales') await tx.delete(schema.salesHistory).where(eq(schema.salesHistory.batchId, id));
-    await tx.update(schema.importBatches).set({ status: 'undone', undoneAt: new Date() }).where(eq(schema.importBatches.id, id));
     await this.events.audit('import.undone', { type: 'import', id }, { kind: batch.kind, fileName: batch.fileName, kept });
     return { undone: true, kept };
   }

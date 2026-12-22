@@ -6,7 +6,7 @@ import { formatDateTime, homeTimeZone } from '@/lib/time';
 import type { CurrentTenant, Location } from '@/lib/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assistantCode, startImport, undoImport } from '../import-actions';
+import { assistantCode, startImport, undoAllImports, undoImport } from '../import-actions';
 
 interface BatchRow {
   id: string;
@@ -60,14 +60,21 @@ const STATUS = {
   undone: ['Undone', 'bg-amber-50 text-amber-800'],
 } as const;
 
+interface UndoAllStatus {
+  run: { status: 'running' | 'done' | 'failed'; total: number; undone: number; kept: number; error: string | null } | null;
+  remaining: number;
+}
+
 export default async function ImportPage({ params, searchParams }: { params: Promise<{ tenantId: string }>; searchParams: Promise<{ done?: string }> }) {
   const { tenantId } = await params;
   const { done } = await searchParams;
-  const [batches, locations, current] = await Promise.all([
+  const [batches, locations, current, undoAll] = await Promise.all([
     api<BatchRow[]>('/imports', { tenantId }),
     api<Location[]>('/locations', { tenantId }),
     api<CurrentTenant>('/tenant', { tenantId }),
+    api<UndoAllStatus>('/imports/undo-all', { tenantId }),
   ]);
+  const undoRun = undoAll.run;
   const on = new Set(current.enabledModules);
   const zone = homeTimeZone(locations);
   const finished = batches.find((b) => b.id === done && b.status === 'committed');
@@ -85,6 +92,32 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
           from Excel or CSV files. You’ll see exactly what will change before anything is saved, and you can undo an import afterwards.
         </p>
       </header>
+
+      {undoRun?.status === 'running' && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm">
+          <AutoRefresh />
+          <p className="font-medium text-amber-900">
+            Undoing every import: {undoRun.undone} of {undoRun.total} done…
+          </p>
+          <p className="mt-1 text-stone-700">Big imports take a few minutes each. This page updates by itself; you can leave it and come back.</p>
+        </div>
+      )}
+      {undoRun?.status === 'done' && undoAll.remaining === 0 && undoRun.total > 0 && (
+        <div className="rounded-xl border border-teal-200 bg-brand-soft px-5 py-4 text-sm">
+          <p className="font-medium text-brand">Every import is undone ({undoRun.undone})</p>
+          <p className="mt-1 text-stone-700">
+            {undoRun.kept ? `${undoRun.kept} customers who have bought something since were kept. ` : ''}You can import fresh now.
+          </p>
+        </div>
+      )}
+      {undoRun?.status === 'failed' && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm">
+          <p className="font-medium text-red-800">Undo all stopped after {undoRun.undone} of {undoRun.total}</p>
+          <p className="mt-1 text-stone-700">
+            {undoRun.error} The imports undone so far stay undone; start it again below to finish the rest.
+          </p>
+        </div>
+      )}
 
       {running.length > 0 && (
         <div className="rounded-xl border border-sky-200 bg-sky-50 px-5 py-4 text-sm">
@@ -304,6 +337,25 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
           </table>
         </div>
       </section>
+
+      {undoAll.remaining > 0 && undoRun?.status !== 'running' && (
+        <section className="card space-y-3 border-red-200">
+          <h2 className="text-lg font-semibold">Start over: undo every import</h2>
+          <p className="max-w-3xl text-sm text-stone-600">
+            Undoes all {undoAll.remaining} finished import{undoAll.remaining === 1 ? '' : 's'}, newest first, so you can import fresh. Imported items are
+            archived and their stock set back, imported customers removed (except any who have bought something in Ample POS since), imported sales history,
+            gift card balances and points taken back, and changes an import made to things already in Ample POS put back. Sales rung up in Ample POS are
+            not touched. It runs in the background and takes a few minutes for a big migration.
+          </p>
+          <ActionForm action={undoAllImports.bind(null, tenantId)} className="flex flex-wrap items-end gap-3">
+            <label className="text-sm">
+              <span className="mb-1 block text-stone-600">Type UNDO ALL to confirm</span>
+              <input name="confirm" autoComplete="off" className="input w-48" placeholder="UNDO ALL" />
+            </label>
+            <button className="rounded-md bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800">Undo every import</button>
+          </ActionForm>
+        </section>
+      )}
 
       <section className="card space-y-3">
         <h2 className="text-lg font-semibold">Export</h2>

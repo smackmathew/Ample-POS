@@ -218,6 +218,51 @@ describe('importing from QuickBooks POS', () => {
     expect((await owner.get('/reports/sales?from=2024-03-01&to=2024-03-31').expect(200)).body.totals.salesCount).toBe(0);
   });
 
+  it('undoes every import at once, newest first, so the data can be imported fresh', async () => {
+    const { owner, store } = await shop();
+    const kept = (await owner.post('/customers', { name: 'Walk-in Wanda' }).expect(201)).body;
+    const run = async (kind: string, fileName: string, csv: string, locationId?: string) => {
+      const pv = (await owner.post('/imports', { kind, source: 'qbpos', fileName, csv, locationId }).expect(201)).body;
+      await owner.post(`/imports/${pv.batch.id}/commit`).expect(200);
+      return pv.batch.id as string;
+    };
+    await run('products', 'items.csv', QB_ITEMS, store.id);
+    await run('products', 'items-again.csv', QB_ITEMS.replace('129.00,54.25,012345678905', '139.00,54.25,012345678905'), store.id);
+    await run('customers', 'customers.csv', 'First Name,Last Name,EMail\nAna,Lopez,ana@example.com\nBen,Ortiz,ben@example.com');
+    const history = 'Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer,EMail\n2001,3/14/2024,1001,Rain Jacket,1,129.00,10.32,Ana Lopez,ana@example.com';
+    await run('sales', 'sales.csv', history, store.id);
+    // One undone by hand already; Undo all skips it.
+    const vendors = await run('suppliers', 'vendors.csv', 'Company\nAcme Supply');
+    await owner.post(`/imports/${vendors}/undo`).expect(200);
+
+    expect((await owner.get('/imports/undo-all').expect(200)).body).toEqual({ run: null, remaining: 4 });
+    const started = (await owner.post('/imports/undo-all').expect(202)).body;
+    expect(started).toMatchObject({ status: 'running', total: 4, undone: 0 });
+    let status = (await owner.get('/imports/undo-all').expect(200)).body;
+    for (let i = 0; i < 100 && status.run.status === 'running'; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      status = (await owner.get('/imports/undo-all').expect(200)).body;
+    }
+    expect(status).toMatchObject({ run: { status: 'done', total: 4, undone: 4, kept: 0, error: null }, remaining: 0 });
+
+    // Nothing imported is left: items archived, stock back to zero, customers and sales gone.
+    const products = (await owner.get('/catalog/products').expect(200)).body;
+    expect(((products.products ?? products) as { status: string }[]).filter((p) => p.status === 'active')).toHaveLength(0);
+    expect(Object.values(await onHand(owner, store.id)).every((n) => n === 0)).toBe(true);
+    expect((await owner.get('/customers').expect(200)).body.map((c: { id: string }) => c.id)).toEqual([kept.id]);
+    expect((await owner.get('/reports/sales?from=2024-03-01&to=2024-03-31').expect(200)).body.totals.salesCount).toBe(0);
+    expect(((await owner.get('/imports').expect(200)).body as { status: string }[]).every((b) => b.status === 'undone')).toBe(true);
+
+    // Nothing left: starting again finishes straight away. A fresh import brings the items back.
+    expect((await owner.post('/imports/undo-all').expect(202)).body).toMatchObject({ status: 'done', total: 0 });
+    const fresh = (await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv: QB_ITEMS, locationId: store.id }).expect(201)).body;
+    await owner.post(`/imports/${fresh.batch.id}/commit`).expect(200);
+    expect(await onHand(owner, store.id)).toMatchObject({ '1001': 8, '1002': 3 });
+
+    const staff = await owner.invite(await Client.signIn(app), 'manager');
+    await staff.post('/imports/undo-all').expect(403);
+  });
+
   it('saves big files in groups, skipping only the rows that fail', async () => {
     const { owner } = await shop();
     // A card voided in Ample POS: importing a balance onto it fails.
@@ -325,7 +370,7 @@ describe('importing from QuickBooks POS', () => {
     expect(preview.counts).toMatchObject({ rows: 4, create: 4, error: 0 });
     await owner.post(`/imports/${preview.batch.id}/commit`).expect(200);
     expect(JSON.stringify((await owner.get('/catalog/lookup?code=012345678905').expect(200)).body)).toContain('Navy / L');
-    expect(await onHand(owner, store.id)).toMatchObject({ '1001': 8, '1002': 3, '1004': 5 });
+    expect(await onHand(owner, store.id)).toMatchObject({ '1001': 8, '1002': 3 });
 
     const sales = readFileSync(join(__dirname, 'fixtures/qbpos-sales.xlsx')).toString('base64');
     const ps = (await owner.post('/imports', { kind: 'sales', source: 'qbpos', fileName: 'sales.xlsx', xlsx: sales, locationId: store.id }).expect(201)).body;

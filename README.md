@@ -701,6 +701,10 @@ a business's data in from another system, starting with **QuickBooks POS**.
   (`import_batch_items`), so it can be undone. New products are archived and
   their barcodes freed, changed values restored, the stock adjustment reversed,
   and new customers removed unless they've bought something since.
+- **Undo all** (Import & export, *Start over*): undoes every finished import,
+  newest first, each in its own transaction, in the background, after the
+  owner types UNDO ALL. One cut off by a restart stays undone; starting again
+  finishes the rest. Refused while an import is running.
 - **Gift cards** (needs Gift cards on): matched by code. A new card is loaded
   with the file's balance; an existing one gets an adjustment up or down to it.
   Undo voids new cards that haven't been spent and reverses the adjustments.
