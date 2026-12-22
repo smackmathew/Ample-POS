@@ -103,7 +103,10 @@ export class ImportsService {
 
   async start(input: { kind: ImportKind; source: ImportSource; fileName: string; csv?: string; xlsx?: string; locationId?: string | null }) {
     await this.requireTool(TOOL_FOR[input.kind]);
-    const [headers, ...rows] = input.xlsx ? this.readWorkbook(input.xlsx) : parseCsv(input.csv ?? '');
+    // Old records can hold stray NUL characters, which Postgres can't store in text or JSON:
+    // one in a 20,000-row file used to fail the whole upload with a server error. They carry
+    // nothing, so they're dropped.
+    const [headers, ...rows] = (input.xlsx ? this.readWorkbook(input.xlsx) : parseCsv(input.csv ?? '')).map((row) => row.map(withoutNul));
     if (!headers?.length) throw new BadRequestException('The file is empty');
     if (!rows.length) throw new BadRequestException('The file has a header row but no data');
     if (rows.length > MAX_ROWS) throw new BadRequestException(`Up to ${MAX_ROWS.toLocaleString('en-US')} rows per file; split it and import each part`);
@@ -1666,6 +1669,8 @@ export class ImportsService {
 }
 
 /** Database errors in plain words. */
+const withoutNul = (cell: string) => (cell.includes('\u0000') ? cell.replaceAll('\u0000', '') : cell);
+
 function friendly(err: unknown): string {
   for (let e: unknown = err; e && typeof e === 'object'; e = (e as { cause?: unknown }).cause) {
     const pg = e as { code?: string; constraint_name?: string; message?: string };
