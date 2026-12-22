@@ -67,6 +67,19 @@ export class ImportsController {
     return this.imports.list();
   }
 
+  // Before imports/:id, so "undo-all" isn't read as an import's id.
+  /** Undoes every finished import, newest first, in the background. 202 while it runs. */
+  @Post('imports/undo-all')
+  @HttpCode(202)
+  undoAll() {
+    return this.imports.undoAll();
+  }
+
+  @Get('imports/undo-all')
+  undoAllStatus() {
+    return this.imports.undoAllStatus();
+  }
+
   @Get('imports/:id')
   preview(@Param('id', ParseUUIDPipe) id: string) {
     return this.imports.preview(id);

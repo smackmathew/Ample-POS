@@ -64,6 +64,16 @@ export async function undoImport(tenantId: string, batchId: string, _: ActionSta
   });
 }
 
+/** Undoes every finished import, newest first, in the background. Asks for the words typed first. */
+export async function undoAllImports(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  if (String(form.get('confirm') ?? '').trim().toUpperCase() !== 'UNDO ALL') return { error: 'Type UNDO ALL to confirm' };
+  return attempt(async () => {
+    await api('/imports/undo-all', { tenantId, method: 'POST' });
+    revalidatePath(`/b/${tenantId}/import`);
+    return { ok: 'Undoing every import. This page shows how far it has got.' };
+  });
+}
+
 /** The owner accepts the reconciliation report as it stands. */
 export async function signOffMigration(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
   return attempt(async () => {
