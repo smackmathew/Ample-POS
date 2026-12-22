@@ -71,10 +71,34 @@ public sealed class AmpleClient : IDisposable
         return list.Where(l => l.ArchivedAt is null).ToList();
     }
 
+    /// <summary>How long to wait before sending a part again when Ample POS was briefly unavailable; doubled each time.</summary>
+    public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How many times a preview is sent again after Ample POS was briefly unavailable.</summary>
+    public int PreviewRetries { get; init; } = 3;
+
+    /// <summary>Unreachable, or a gateway answering for it (502, 503, 504): Ample POS restarting for an update, usually.</summary>
+    private static bool Unavailable(AmpleException e) =>
+        e.Status is null or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
     public async Task<Preview> StartImportAsync(ImportFile file, string? locationId, CancellationToken cancel = default)
     {
         var body = new { kind = file.Kind, source = "qbpos", fileName = file.Name, csv = file.Csv, locationId };
-        using var doc = JsonDocument.Parse(await (await Send(HttpMethod.Post, "imports", body, cancel)).Content.ReadAsStringAsync(cancel));
+        HttpResponseMessage res;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                res = await Send(HttpMethod.Post, "imports", body, cancel);
+                break;
+            }
+            catch (AmpleException e) when (Unavailable(e) && attempt < PreviewRetries)
+            {
+                // A preview changes nothing in Ample POS, so sending it again is safe.
+                await Task.Delay(RetryDelay * Math.Pow(2, attempt), cancel);
+            }
+        }
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cancel));
         var root = doc.RootElement;
         var counts = root.GetProperty("counts");
         int N(string name) => counts.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;

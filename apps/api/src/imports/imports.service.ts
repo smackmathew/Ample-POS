@@ -898,7 +898,7 @@ export class ImportsService {
       },
       { counts: [counts], maps: [newProducts, suppliers], arrays: [stock] },
       ROW_GROUP_SIZE,
-      (list, sp) => this.saveProductsTogether(list, sp, { batch, bySku, byBarcode, newProducts, counts, stock, purchasingOn, perRow, timing }),
+      (list, sp) => this.saveProductsTogether(list, sp, { batch, bySku, byBarcode, newProducts, counts, stock, purchasingOn, suppliers, perRow, timing }),
       (size, err) => {
         turnedDown++;
         const why = `A group of ${size} items was turned down and split: ${err instanceof Error ? err.message.split('\n')[0]!.slice(0, 300) : String(err)}`;
@@ -960,8 +960,8 @@ export class ImportsService {
   }
 
   /**
-   * Saves a group of item rows in a few statements, the same way `perRow` saves one.
-   * Rows naming a vendor (with Purchase orders on) go through `perRow`. Throws, and the
+   * Saves a group of item rows in a few statements, the same way `perRow` saves one,
+   * vendors (with Purchase orders on) included. Throws, and the
    * group is then saved row by row, on anything it can't do together: two rows that
    * update the same item, or a row the database turns down.
    */
@@ -973,9 +973,10 @@ export class ImportsService {
       bySku: Map<string, { id: string; productId: string }>;
       byBarcode: Map<string, { id: string; productId: string }>;
       newProducts: Map<string, { id: string; variants: number }>;
-      counts: { created: number; updated: number };
+      counts: { created: number; updated: number; suppliersCreated: number };
       stock: { variantId: string; onHand: number }[];
       purchasingOn: boolean;
+      suppliers: Map<string, typeof schema.suppliers.$inferSelect>;
       timing: Record<string, number>;
       perRow: (r: NormalizedRow<ProductRow> & { data: ProductRow }, sp: Transaction) => Promise<void>;
     },
@@ -987,24 +988,21 @@ export class ImportsService {
       ctx.timing[step] = (ctx.timing[step] ?? 0) + Date.now() - last;
       last = Date.now();
     };
-    for (const r of list) if (r.data.vendor && ctx.purchasingOn) await ctx.perRow(r, sp);
     // A row matching an item an earlier row in the group already updates (two QuickBooks
     // items sharing a UPC, say) is saved on its own after the rest, as row by row would.
     const later: typeof list = [];
     const taken = new Set<string>();
-    const plan = list
-      .filter((r) => !(r.data.vendor && ctx.purchasingOn))
-      .flatMap((r) => {
-        const d = r.data;
-        const key = d.sku?.toLowerCase();
-        const found = (key && bySku.get(key)) || d.barcodes.map((b) => byBarcode.get(b)).find(Boolean) || null;
-        if (found && taken.has(found.id)) {
-          later.push(r);
-          return [];
-        }
-        if (found) taken.add(found.id);
-        return [{ d, found, id: found?.id ?? '' }];
-      });
+    const plan = list.flatMap((r) => {
+      const d = r.data;
+      const key = d.sku?.toLowerCase();
+      const found = (key && bySku.get(key)) || d.barcodes.map((b) => byBarcode.get(b)).find(Boolean) || null;
+      if (found && taken.has(found.id)) {
+        later.push(r);
+        return [];
+      }
+      if (found) taken.add(found.id);
+      return [{ d, found, id: found?.id ?? '' }];
+    });
     if (!plan.length) {
       for (const r of later) await ctx.perRow(r, sp);
       return;
@@ -1160,6 +1158,60 @@ export class ImportsService {
     }
 
     mark('reorder points');
+    // The vendor: found by name or created, and made the item's main supplier with its part number and cost.
+    const vendored = ctx.purchasingOn ? plan.filter((x) => x.d.vendor) : [];
+    if (vendored.length) {
+      const missing = new Map<string, string>();
+      for (const x of vendored) {
+        const key = x.d.vendor!.toLowerCase();
+        if (!ctx.suppliers.has(key) && !missing.has(key)) missing.set(key, x.d.vendor!);
+      }
+      if (missing.size) {
+        const created = await sp
+          .insert(schema.suppliers)
+          .values([...missing.values()].map((name) => ({ tenantId, name })))
+          .returning();
+        for (const supplier of created) {
+          ctx.suppliers.set(supplier.name.toLowerCase(), supplier);
+          items.push({ entityType: 'supplier', entityId: supplier.id, action: 'created', before: null });
+          counts.suppliersCreated++;
+        }
+      }
+      const sup = schema.supplierProducts;
+      const links = vendored.map((x) => ({
+        variantId: x.id,
+        supplierId: ctx.suppliers.get(x.d.vendor!.toLowerCase())!.id,
+        supplierSku: x.d.vendorSku ?? null,
+        costMinor: x.d.vendorCostMinor ?? x.d.costMinor,
+      }));
+      const known = vendored.filter((x) => x.found).map((x) => x.id);
+      const prior = known.length ? await sp.select().from(sup).where(inArray(sup.variantId, known)) : [];
+      const before = new Map(prior.map((row) => [`${row.supplierId}:${row.variantId}`, row]));
+      const now = new Date();
+      if (known.length)
+        await sp
+          .update(sup)
+          .set({ isPrimary: false, updatedAt: now })
+          .where(and(inArray(sup.variantId, known), eq(sup.isPrimary, true)));
+      await sp
+        .insert(sup)
+        .values(links.map((l) => ({ tenantId, ...l, isPrimary: true, updatedAt: now })))
+        .onConflictDoUpdate({
+          target: [sup.tenantId, sup.supplierId, sup.variantId],
+          set: { supplierSku: sql`excluded.supplier_sku`, costMinor: sql`excluded.cost_minor`, isPrimary: true, updatedAt: now },
+        });
+      for (const l of links) {
+        const was = before.get(`${l.supplierId}:${l.variantId}`);
+        items.push({
+          entityType: 'supplier_product',
+          entityId: `${l.supplierId}:${l.variantId}`,
+          action: was ? 'updated' : 'created',
+          before: was ? { supplierSku: was.supplierSku, costMinor: was.costMinor, isPrimary: was.isPrimary } : null,
+        });
+      }
+    }
+
+    mark('suppliers');
     for (let i = 0; i < items.length; i += 1000) {
       await sp.insert(schema.importBatchItems).values(items.slice(i, i + 1000).map((item) => ({ ...item, tenantId, batchId: batch.id })));
     }

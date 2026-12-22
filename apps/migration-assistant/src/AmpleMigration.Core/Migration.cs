@@ -7,6 +7,8 @@ public sealed class UploadedFile(ImportFile file)
     public Preview? Preview { get; set; }
     public CommitResult? Result { get; set; }
     public string? Error { get; set; }
+    /// <summary>The store the part was previewed for, to send it again with.</summary>
+    public string? LocationId { get; set; }
 }
 
 /// <summary>
@@ -17,8 +19,17 @@ public sealed class UploadedFile(ImportFile file)
 /// </summary>
 public sealed class Migration(AmpleClient ample)
 {
-    /// <summary>True when something has a preview and hasn't been imported yet: what "Import everything" would import.</summary>
-    public static bool CanImport(IReadOnlyList<UploadedFile>? uploaded) => uploaded?.Any(u => u.Preview is not null && u.Result is null) == true;
+    /// <summary>
+    /// True when something hasn't been imported yet and has a preview, or failed to preview
+    /// (it's sent again first): what "Import everything" would import.
+    /// </summary>
+    public static bool CanImport(IReadOnlyList<UploadedFile>? uploaded) => uploaded?.Any(ToImport) == true;
+
+    private static bool ToImport(UploadedFile u) => u.Result is null && (u.Preview is not null || u.Error is not null);
+
+    /// <summary>Parts that couldn't be previewed.</summary>
+    public static IReadOnlyList<UploadedFile> NotPreviewed(IReadOnlyList<UploadedFile>? uploaded) =>
+        uploaded?.Where(u => u.Preview is null && u.Error is not null).ToList() ?? [];
 
     public static IReadOnlyList<ImportFile> Files(QbposData data, ReadOptions options)
     {
@@ -36,18 +47,18 @@ public sealed class Migration(AmpleClient ample)
         foreach (var file in files)
         {
             cancel.ThrowIfCancellationRequested();
-            var u = new UploadedFile(file);
+            // Stock is set at the chosen store; sales history is recorded there too.
+            var u = new UploadedFile(file) { LocationId = file.Kind is "products" or "sales" ? itemsLocationId : null };
             uploaded.Add(u);
             progress?.Report($"Sending {file.Name} ({file.Rows:N0} rows)…");
             try
             {
-                // Stock is set at the chosen store; sales history is recorded there too.
-                var location = file.Kind is "products" or "sales" ? itemsLocationId : null;
-                u.Preview = await ample.StartImportAsync(file, location, cancel);
+                u.Preview = await ample.StartImportAsync(file, u.LocationId, cancel);
             }
             catch (AmpleException e)
             {
                 u.Error = e.Message;
+                progress?.Report($"{file.Name}: couldn’t be previewed ({e.Message}). Import everything sends it again first.");
             }
         }
         return uploaded;
@@ -60,12 +71,20 @@ public sealed class Migration(AmpleClient ample)
 
     public async Task CommitAsync(IEnumerable<UploadedFile> files, IProgress<string>? progress = null, CancellationToken cancel = default)
     {
-        foreach (var u in files.Where(f => f.Preview is not null && f.Result is null))
+        foreach (var u in files.Where(ToImport))
         {
             cancel.ThrowIfCancellationRequested();
-            progress?.Report($"Importing {u.File.Name}…");
             try
             {
+                // A part that couldn't be previewed (Ample POS was restarting, say) is sent again
+                // first, so nothing is left out quietly.
+                if (u.Preview is null)
+                {
+                    progress?.Report($"Sending {u.File.Name} again ({u.File.Rows:N0} rows)…");
+                    u.Preview = await ample.StartImportAsync(u.File, u.LocationId, cancel);
+                    u.Error = null;
+                }
+                progress?.Report($"Importing {u.File.Name}…");
                 // A big file runs on Ample POS for a few minutes; say it's still going.
                 var name = u.File.Name;
                 var running = new Progress<TimeSpan>(t => progress?.Report($"Importing {name}… still working ({Elapsed(t)}). Big files take a few minutes."));

@@ -169,6 +169,40 @@ describe('importing them from QuickBooks POS', () => {
     expect((await owner.get('/suppliers').expect(200)).body.map((s: { name: string }) => s.name)).toEqual(['Acme Supply']);
   });
 
+  it('saves items with vendors in groups, not one at a time, and moves an item to its new main vendor', async () => {
+    const { owner, store } = await shop();
+    const header = 'Item Number,Item Name,Regular Price,Average Unit Cost,Vendor Name,Vendor Item Number,Order Cost,Qty 1';
+    const rows = (vendor: (i: number) => string) =>
+      [header, ...Array.from({ length: 1200 }, (_, i) => `V${i},Item ${i},10.00,4.00,${vendor(i)},P-${i},3.50,2`)].join('\n');
+    const run = async (csv: string) => {
+      const pv = (await owner.post('/imports', { kind: 'products', source: 'qbpos', fileName: 'items.csv', csv, locationId: store.id }).expect(201)).body;
+      const started = Date.now();
+      const result = (await owner.post(`/imports/${pv.batch.id}/commit`).expect(200)).body;
+      return { result, ms: Date.now() - started };
+    };
+    const first = await run(rows((i) => (i % 3 === 0 ? 'North Wind' : i % 3 === 1 ? 'north wind' : 'Acme Supply')));
+    expect(first.result).toMatchObject({ created: 1200, failed: 0, suppliersCreated: 2 });
+    // Every group of 500 saved together: none turned down to row by row, and the vendors were a step of their own.
+    expect(first.result.notes[0]).toContain('0 group(s) turned down');
+    expect(first.result.notes[1]).toContain('suppliers');
+    const detail = async (sku: string) => {
+      const v = (await owner.get(`/catalog/lookup?code=${sku}`).expect(200)).body;
+      return (await owner.get(`/catalog/variants/${v.variant?.id ?? v.id}/details`).expect(200)).body;
+    };
+    expect((await detail('V1')).suppliers).toEqual([expect.objectContaining({ name: 'North Wind', supplierSku: 'P-1', costMinor: 350, isPrimary: true })]);
+
+    // Imported again with a new vendor for some: that vendor becomes the main one, the old link stays.
+    const again = await run(rows((i) => (i % 2 === 0 ? 'Acme Supply' : 'Bay Traders')));
+    expect(again.result).toMatchObject({ updated: 1200, failed: 0, suppliersCreated: 1 });
+    const v1 = (await detail('V1')).suppliers.map((s: { name: string; isPrimary: boolean }) => [s.name, s.isPrimary]).sort();
+    expect(v1).toEqual([
+      ['Bay Traders', true],
+      ['North Wind', false],
+    ]);
+    // Well under the ~60 ms a row it took one at a time (over a minute for these 1,200).
+    expect(first.ms).toBeLessThan(30_000);
+  });
+
   it('puts back an existing customer’s balances and pricing on undo', async () => {
     const { owner } = await shop();
     const ana = (await owner.post('/customers', { name: 'Ana Lopez', email: 'ana@example.com' }).expect(201)).body;
