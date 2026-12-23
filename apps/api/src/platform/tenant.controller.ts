@@ -59,6 +59,7 @@ type NavGroup = (typeof NAV_GROUPS)[number];
 /** Where each tool page goes, by path. */
 const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/sales': 'Checkout',
+  '/sales-history': 'Checkout',
   '/catalog': 'Products',
   '/inventory': 'Inventory',
   '/inventory/counts': 'Inventory',

@@ -29,6 +29,7 @@ export const SYSTEM_ROLES: readonly SystemRoleTemplate[] = [
       'pos.discount',
       'pos.register.manage',
       'pos.receipts.manage',
+      'pos.history.read',
       'customers.use',
       'customers.manage',
       'loyalty.manage',

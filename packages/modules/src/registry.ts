@@ -86,10 +86,12 @@ export const MODULES: readonly ModuleDefinition[] = [
       { key: 'pos.discount', description: 'Apply manual discounts' },
       { key: 'pos.register.manage', description: 'Open, close and reconcile registers' },
       { key: 'pos.receipts.manage', description: 'Change what receipts show' },
+      { key: 'pos.history.read', description: 'View every past sale, including sales imported from another system' },
       { key: 'pos.payments.manage', description: 'Set up how the business takes card payments' },
     ],
     nav: [
       { label: 'Sales', path: '/sales', permission: 'pos.sell' },
+      { label: 'Sales history', path: '/sales-history', permission: 'pos.history.read' },
       { label: 'Registers', path: '/registers', permission: 'pos.register.manage' },
       { label: 'Receipts', path: '/receipts', permission: 'pos.receipts.manage' },
       { label: 'Card payments', path: '/payments', permission: 'pos.payments.manage' },
