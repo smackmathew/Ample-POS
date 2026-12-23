@@ -64,6 +64,42 @@ describe('receipts', () => {
     });
   });
 
+  it('saves the receipt layout from the editor and every receipt follows it', async () => {
+    const { owner, sale } = await paidSale(app);
+    await owner.post(`/sales/${sale.id}/payments`, { id: randomUUID(), method: 'card', amountMinor: 990 }).expect(201);
+    // Before any change: the default layout, signature line last.
+    const before = (await owner.get(`/sales/${sale.id}/receipt`).expect(200)).body;
+    expect(before.layout.at(-1)).toMatchObject({ type: 'signature' });
+
+    const layout = [
+      { id: 'businessName', type: 'businessName', text: 'Corner Cafe & Bakery' },
+      { id: 'phone', type: 'phone', text: '(312) 555-0199' },
+      { id: 'items', type: 'items' },
+      { id: 'totals', type: 'totals', labels: { total: 'Amount due' } },
+      { id: 'signature', type: 'signature', text: 'Sign for your purchase' },
+      { id: 'logo', type: 'logo', hidden: true },
+      { id: 'website', type: 'website', text: 'cornercafe.example', hidden: true },
+    ];
+    const saved = (await owner.patch('/tenant/receipt-settings', { layout }).expect(200)).body;
+    expect(saved).toMatchObject({ phone: '(312) 555-0199' });
+    expect(saved.website).toBeUndefined(); // hidden
+
+    const receipt = (await owner.get(`/sales/${sale.id}/receipt`).expect(200)).body;
+    expect(receipt.layout.map((b: { type: string }) => b.type)).toEqual(['businessName', 'phone', 'items', 'totals', 'signature', 'logo', 'website']);
+    expect(receipt.business).toMatchObject({ phone: '(312) 555-0199', website: null });
+
+    // Unknown blocks are refused; staff can't change it.
+    await owner.patch('/tenant/receipt-settings', { layout: [{ id: 'x', type: 'script' }] }).expect(400);
+    const staff = await owner.invite(await Client.signIn(app), 'staff');
+    await staff.patch('/tenant/receipt-settings', { layout }).expect(403);
+
+    // The older fields still set the words, keeping the layout.
+    await owner.patch('/tenant/receipt-settings', { phone: '(312) 555-0100' }).expect(200);
+    const after = (await owner.get(`/sales/${sale.id}/receipt`).expect(200)).body;
+    expect(after.layout.find((b: { type: string }) => b.type === 'phone').text).toBe('(312) 555-0100');
+    expect(after.layout[0]).toMatchObject({ text: 'Corner Cafe & Bakery' });
+  });
+
   it('puts the business logo on the receipt: a small image and thermal-printer dots, and inline in the email', async () => {
     const { owner, sale } = await paidSale(app);
     await owner.post(`/sales/${sale.id}/payments`, { id: randomUUID(), method: 'cash', tenderedMinor: 990 }).expect(201);

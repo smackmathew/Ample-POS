@@ -4,6 +4,10 @@
  * The API builds the `Receipt`; these functions only lay it out.
  */
 
+import { blockLabel, RECEIPT_BLOCK_INFO, resolveReceiptLayout, type ReceiptBlock, type ReceiptBlockType } from './layout';
+
+export * from './layout';
+
 export interface ReceiptAddress {
   line1: string;
   line2?: string;
@@ -31,6 +35,8 @@ export interface Receipt {
   business: { name: string; phone: string | null; website: string | null; footer: string | null };
   /** The business logo, when it has one. */
   logo?: ReceiptLogo | null;
+  /** The business's receipt layout (Receipts page). Without one, the default. */
+  layout?: ReceiptBlock[];
   location: { name: string; address: ReceiptAddress | null; timezone: string };
   receiptNumber: number | null;
   status: 'open' | 'completed' | 'voided';
@@ -82,14 +88,17 @@ function addressLines(a: ReceiptAddress | null): string[] {
   return [a.line1, a.line2, [a.city, a.state, a.postalCode].filter(Boolean).join(' ')].filter((l): l is string => Boolean(l));
 }
 
-/** Rows shared by the HTML and text layouts, so both always say the same thing. */
-function receiptRows(r: Receipt) {
+/** The pieces of the receipt, worded by the layout's labels. */
+function receiptPieces(r: Receipt, layout: ReceiptBlock[]) {
   const money = (m: number) => formatReceiptMoney(m, r.currency);
-  const header = [r.business.name, r.location.name, ...addressLines(r.location.address), r.business.phone].filter((l): l is string => Boolean(l));
+  const label = (type: ReceiptBlockType, key: string) => {
+    const block = layout.find((b) => b.type === type);
+    return block ? blockLabel(block, key) : (RECEIPT_BLOCK_INFO[type].labels?.[key] ?? key);
+  };
   const meta = [
-    r.receiptNumber !== null ? `Receipt #${r.receiptNumber}` : 'Receipt (not completed)',
+    r.receiptNumber !== null ? `${label('receiptInfo', 'receipt')} #${r.receiptNumber}` : `${label('receiptInfo', 'receipt')} (not completed)`,
     formatReceiptTime(r.issuedAt, r.location.timezone),
-    r.cashier ? `Served by ${r.cashier}` : null,
+    r.cashier ? `${label('receiptInfo', 'servedBy')} ${r.cashier}` : null,
   ].filter((l): l is string => Boolean(l));
   const items = r.lines.map((l) => ({
     left: `${l.quantity} × ${l.description}`,
@@ -102,10 +111,10 @@ function receiptRows(r: Receipt) {
   // Lines are shown after their discounts, so the subtotal is too: everything adds up.
   const reward = r.rewardMinor ?? 0;
   const totals = [
-    { left: 'Subtotal', right: money(r.subtotalMinor - r.discountMinor + reward), strong: false },
+    { left: label('totals', 'subtotal'), right: money(r.subtotalMinor - r.discountMinor + reward), strong: false },
     ...(reward > 0 ? [{ left: 'Loyalty reward', right: `−${money(reward)}`, strong: false }] : []),
-    { left: 'Tax', right: money(r.taxMinor), strong: false },
-    { left: 'Total', right: money(r.totalMinor), strong: true },
+    { left: label('totals', 'tax'), right: money(r.taxMinor), strong: false },
+    { left: label('totals', 'total'), right: money(r.totalMinor), strong: true },
   ];
   const payments = r.payments.flatMap((p) =>
     p.method === 'cash'
@@ -128,14 +137,115 @@ function receiptRows(r: Receipt) {
     right: `−${money(f.amountMinor)}`,
   }));
   const points = (n: number) => `${n.toLocaleString('en-US')} point${n === 1 || n === -1 ? '' : 's'}`;
-  const footer = [
+  const customerNotes = [
     r.pricing ? customerPricingNote(r.pricing) : null,
     r.discountMinor > 0 ? `You saved ${money(r.discountMinor)}` : null,
     r.loyalty ? `${r.loyalty.earned > 0 ? `You earned ${points(r.loyalty.earned)}. ` : ''}Balance: ${points(r.loyalty.balance)}` : null,
-    r.business.footer,
-    r.business.website,
   ].filter((l): l is string => Boolean(l));
-  return { header, meta, items, totals, payments, refunds, footer };
+  return { meta, items, totals, payments, refunds, customerNotes };
+}
+
+/** The receipt's layout: the one it carries, or the default worded from the business's details. */
+export function layoutOf(r: Receipt): ReceiptBlock[] {
+  return r.layout ?? resolveReceiptLayout({ phone: r.business.phone ?? undefined, website: r.business.website ?? undefined, footer: r.business.footer ?? undefined });
+}
+
+type Part = 'divider' | { html: string; text: (width: number) => string[] };
+
+/** Each shown block's content in order, with dividers only between content: none at the ends, none doubled. */
+function receiptParts(r: Receipt, options: { logoSrc?: string; logoMarker?: string }): Part[] {
+  const layout = layoutOf(r);
+  const p = receiptPieces(r, layout);
+  const center = (width: number) => (s: string) => ' '.repeat(Math.max(0, Math.floor((width - s.length) / 2))) + s;
+  const pair = (width: number) => (left: string, right: string) => {
+    const space = width - right.length - 1;
+    return left.length <= space ? `${left.padEnd(space)} ${right}` : `${left}\n${' '.repeat(width - right.length)}${right}`;
+  };
+  const row = (left: string, right: string, cls = '') => `<tr class="${cls}"><td>${escape(left)}</td><td class="r">${escape(right)}</td></tr>`;
+  const lines = (list: string[], cls = '') => ({
+    html: `<div class="c">${list.map((l) => `<p${cls ? ` class="${cls}"` : ''}>${escape(l)}</p>`).join('')}</div>`,
+    text: (w: number) => list.map(center(w)),
+  });
+  const textLines = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const voided = r.status === 'voided' ? { html: '<p class="void">VOIDED — not a valid receipt</p>', text: (w: number) => [center(w)('*** VOIDED ***')] } : null;
+  const shown = layout.filter((b) => !b.hidden);
+  const parts: Part[] = [];
+  if (voided && !shown.some((b) => b.type === 'receiptInfo')) parts.push(voided);
+  for (const b of shown) {
+    const info = RECEIPT_BLOCK_INFO[b.type];
+    const text = b.text ?? info.text?.fallback ?? null;
+    switch (b.type) {
+      case 'divider':
+        parts.push('divider');
+        break;
+      case 'logo': {
+        const src = r.logo ? (options.logoSrc ?? `data:image/png;base64,${r.logo.png}`) : null;
+        // Plain text has no image; thermal printers ask for a marker where the logo's picture goes.
+        if (src) parts.push({ html: `<img class="logo" src="${escape(src)}" alt="${escape(r.business.name)}">`, text: () => (options.logoMarker ? [options.logoMarker] : []) });
+        break;
+      }
+      case 'businessName': {
+        const name = b.text ?? r.business.name;
+        parts.push({ html: `<h1>${escape(name)}</h1>`, text: (w) => [center(w)(name)] });
+        break;
+      }
+      case 'location':
+        parts.push(lines([r.location.name], 'muted'));
+        break;
+      case 'address':
+        if (r.location.address) parts.push(lines(addressLines(r.location.address), 'muted'));
+        break;
+      case 'phone':
+        if (text) parts.push(lines([text], 'muted'));
+        break;
+      case 'receiptInfo':
+        parts.push(lines(p.meta));
+        if (voided) parts.push(voided);
+        break;
+      case 'items':
+        parts.push({
+          html: `<table>${p.items.map((i) => row(i.left, i.right) + (i.note ? `<tr class="note"><td colspan="2">${escape(i.note)}</td></tr>` : '')).join('')}</table>`,
+          text: (w) => p.items.flatMap((i) => [pair(w)(i.left, i.right), ...(i.note ? [`  ${i.note}`] : [])]),
+        });
+        break;
+      case 'totals':
+        parts.push({
+          html: `<table>${p.totals.map((t) => row(t.left, t.right, t.strong ? 'strong' : '')).join('')}</table>`,
+          text: (w) => p.totals.map((t) => pair(w)(t.strong ? t.left.toUpperCase() : t.left, t.right)),
+        });
+        break;
+      case 'payments':
+      case 'refunds': {
+        const list = b.type === 'payments' ? p.payments : p.refunds;
+        if (list.length) parts.push({ html: `<table>${list.map((x) => row(x.left, x.right)).join('')}</table>`, text: (w) => list.map((x) => pair(w)(x.left, x.right)) });
+        break;
+      }
+      case 'customerNotes':
+        if (p.customerNotes.length) parts.push(lines(p.customerNotes));
+        break;
+      case 'message':
+      case 'website':
+      case 'text':
+        if (text && textLines(text).length) parts.push(lines(textLines(text)));
+        break;
+      case 'signature': {
+        const caption = text ?? '';
+        parts.push({
+          html: `<div class="sig"><div class="sig-line"></div>${caption ? `<p class="c muted">${escape(caption)}</p>` : ''}</div>`,
+          text: (w) => ['', '', `X${'_'.repeat(Math.max(0, w - 1))}`, ...(caption ? [center(w)(caption)] : [])],
+        });
+        break;
+      }
+    }
+  }
+  // Tidy dividers.
+  const tidy: Part[] = [];
+  for (const part of parts) {
+    if (part === 'divider' && (tidy.length === 0 || tidy.at(-1) === 'divider')) continue;
+    tidy.push(part);
+  }
+  while (tidy.at(-1) === 'divider') tidy.pop();
+  return tidy;
 }
 
 /**
@@ -143,11 +253,9 @@ function receiptRows(r: Receipt) {
  * (and readable on a normal page or in an email).
  */
 export function receiptHtml(r: Receipt, options: { title?: string; /** Where the logo image comes from; emails pass a cid: reference. */ logoSrc?: string } = {}): string {
-  const rows = receiptRows(r);
-  const row = (left: string, right: string, cls = '') => `<tr class="${cls}"><td>${escape(left)}</td><td class="r">${escape(right)}</td></tr>`;
-  const logoSrc = r.logo ? (options.logoSrc ?? `data:image/png;base64,${r.logo.png}`) : null;
-  const logo = logoSrc ? `<img class="logo" src="${escape(logoSrc)}" alt="${escape(r.business.name)}">` : '';
-  const voided = r.status === 'voided' ? '<p class="void">VOIDED — not a valid receipt</p>' : '';
+  const body = receiptParts(r, options)
+    .map((part) => (part === 'divider' ? '<hr>' : part.html))
+    .join('\n');
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(options.title ?? `${r.business.name} receipt`)}</title>
@@ -155,7 +263,7 @@ export function receiptHtml(r: Receipt, options: { title?: string; /** Where the
   @page { size: 80mm auto; margin: 4mm; }
   body { margin: 0; background: #fff; color: #111; font: 13px/1.4 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
   .receipt { max-width: 72mm; margin: 0 auto; padding: 8px 0; }
-  .c { text-align: center; }
+  .c, h1 { text-align: center; }
   h1 { font-size: 16px; margin: 0 0 2px; }
   .logo { display: block; max-width: 60%; max-height: 80px; margin: 0 auto 6px; }
   p { margin: 0; }
@@ -167,43 +275,20 @@ export function receiptHtml(r: Receipt, options: { title?: string; /** Where the
   .note td { color: #555; font-size: 12px; padding-left: 12px; }
   .strong td { font-weight: 700; font-size: 15px; padding-top: 3px; }
   .void { text-align: center; font-weight: 700; border: 2px solid #111; padding: 4px; margin: 6px 0; }
+  .sig { margin-top: 32px; }
+  .sig-line { border-bottom: 1px solid #111; height: 1px; margin-bottom: 4px; }
 </style></head>
 <body><div class="receipt">
-<div class="c">${logo}<h1>${escape(rows.header[0] ?? '')}</h1>${rows.header
-    .slice(1)
-    .map((l) => `<p class="muted">${escape(l)}</p>`)
-    .join('')}</div>
-<hr><div class="c">${rows.meta.map((l) => `<p>${escape(l)}</p>`).join('')}</div>${voided}<hr>
-<table>${rows.items.map((i) => row(i.left, i.right) + (i.note ? `<tr class="note"><td colspan="2">${escape(i.note)}</td></tr>` : '')).join('')}</table>
-<hr><table>${rows.totals.map((t) => row(t.left, t.right, t.strong ? 'strong' : '')).join('')}</table>
-${rows.payments.length ? `<hr><table>${rows.payments.map((p) => row(p.left, p.right)).join('')}</table>` : ''}
-${rows.refunds.length ? `<hr><table>${rows.refunds.map((p) => row(p.left, p.right)).join('')}</table>` : ''}
-${rows.footer.length ? `<hr><div class="c">${rows.footer.map((l) => `<p>${escape(l)}</p>`).join('')}</div>` : ''}
+${body}
 </div></body></html>`;
 }
 
-/** The same receipt as plain text (email fallback), 40 columns wide. */
-export function receiptText(r: Receipt, width = 40): string {
-  const rows = receiptRows(r);
-  const center = (s: string) => ' '.repeat(Math.max(0, Math.floor((width - s.length) / 2))) + s;
-  const pair = (left: string, right: string) => {
-    const space = width - right.length - 1;
-    return left.length <= space ? `${left.padEnd(space)} ${right}` : `${left}\n${' '.repeat(width - right.length)}${right}`;
-  };
+/** The same receipt as plain text (email fallback and thermal printers), 40 columns wide by default. */
+export function receiptText(r: Receipt, width = 40, options: { /** A line put where the logo goes, for printers that print it as a picture. */ logoMarker?: string } = {}): string {
   const rule = '-'.repeat(width);
-  return [
-    ...rows.header.map(center),
-    rule,
-    ...rows.meta.map(center),
-    ...(r.status === 'voided' ? [center('*** VOIDED ***')] : []),
-    rule,
-    ...rows.items.flatMap((i) => [pair(i.left, i.right), ...(i.note ? [`  ${i.note}`] : [])]),
-    rule,
-    ...rows.totals.map((t) => pair(t.strong ? t.left.toUpperCase() : t.left, t.right)),
-    ...(rows.payments.length ? [rule, ...rows.payments.map((p) => pair(p.left, p.right))] : []),
-    ...(rows.refunds.length ? [rule, ...rows.refunds.map((p) => pair(p.left, p.right))] : []),
-    ...(rows.footer.length ? [rule, ...rows.footer.map(center)] : []),
-  ].join('\n');
+  return receiptParts(r, options)
+    .flatMap((part) => (part === 'divider' ? [rule] : part.text(width)))
+    .join('\n');
 }
 
 export * from './printing';

@@ -77,12 +77,15 @@ function decodeBase64(b64: string): number[] {
 
 /** A receipt as ESC/POS: Epson and most receipt printers. Ends with a feed and a cut. */
 export function receiptEscPos(r: Receipt, options: ReceiptPrintOptions = {}): Uint8Array {
-  const text = toPrinterAscii(receiptText(r, columnsFor(options.paper)));
+  // The logo prints as a picture where the layout puts it (and not at all when it's hidden).
+  const marker = '\u0001logo\u0001';
+  const [before, after] = receiptText(r, columnsFor(options.paper), { logoMarker: marker }).split(new RegExp(`${marker}\\n?`));
   return bytes(
     [ESC, 0x40], // initialise
     options.openDrawer ? [ESC, 0x70, 0, 25, 250] : [],
-    r.logo ? escPosLogo(r.logo) : [],
-    text,
+    toPrinterAscii(before ?? ''),
+    after !== undefined && r.logo ? escPosLogo(r.logo) : [],
+    toPrinterAscii(after ?? ''),
     '\n\n\n\n',
     [GS, 0x56, 0x42, 0], // feed and partial cut
   );

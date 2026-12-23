@@ -21,9 +21,12 @@ export const tenants = pgTable('tenants', {
 });
 
 export interface ReceiptSettings {
+  /** Kept in step with the layout's blocks, for things that only need these (Helcim signup). */
   footer?: string;
   phone?: string;
   website?: string;
+  /** The receipt's blocks in order (see @pos/receipts' ReceiptBlock); without one, the default layout. */
+  layout?: unknown[];
 }
 
 export const users = pgTable('users', {

@@ -1,37 +1,62 @@
-import { ActionForm } from '@/components/action-form';
+import { resolveReceiptLayout, type Receipt } from '@pos/receipts';
 import { api } from '@/lib/api';
-import type { CurrentTenant } from '@/lib/types';
+import { can, type CurrentTenant, type Location } from '@/lib/types';
+import { ReceiptEditor } from '@/components/receipt-editor';
 import { saveReceiptSettings } from '../sales-actions';
 
+/** The receipt editor: what every receipt shows, in what order and with what words. */
 export default async function ReceiptsPage({ params }: { params: Promise<{ tenantId: string }> }) {
   const { tenantId } = await params;
-  const current = await api<CurrentTenant>('/tenant', { tenantId });
-  const s = current.tenant.receiptSettings ?? {};
+  const [current, locations] = await Promise.all([api<CurrentTenant>('/tenant', { tenantId }), api<Location[]>('/locations', { tenantId })]);
+  const store = locations.find((l) => !l.archivedAt && l.kind === 'store') ?? locations.find((l) => !l.archivedAt);
+  const layout = resolveReceiptLayout(current.tenant.receiptSettings);
+  // A made-up sale for the preview, with this business's name, logo and store.
+  const sample: Receipt = {
+    saleId: 'preview',
+    business: { name: current.tenant.name, phone: null, website: null, footer: null },
+    logo: current.logoUpdatedAt ? { png: '', raster: { width: 0, height: 0, data: '' } } : null,
+    location: {
+      name: store?.name ?? 'Main Street',
+      address: store?.address ?? { line1: '100 Main St', city: 'Springfield', state: 'IL', postalCode: '62701', country: 'US' },
+      timezone: store?.timezone ?? 'America/Chicago',
+    },
+    receiptNumber: 1024,
+    status: 'completed',
+    issuedAt: new Date().toISOString(),
+    cashier: 'Alex',
+    currency: current.tenant.currency,
+    lines: [
+      { description: 'Coffee mug', quantity: 2, unitPriceMinor: 1200, discountMinor: 0, totalMinor: 2400 },
+      { description: 'Gift wrap', quantity: 1, unitPriceMinor: 300, discountMinor: 0, totalMinor: 300 },
+    ],
+    subtotalMinor: 2700,
+    discountMinor: 0,
+    taxMinor: 216,
+    totalMinor: 2916,
+    payments: [{ method: 'card', amountMinor: 2916, tenderedMinor: null, changeMinor: null }],
+    refunds: [],
+    loyalty: { earned: 29, balance: 140 },
+  };
+  const editable = can(current.membership.permissions, 'pos.receipts.manage') && !current.support;
   return (
-    <div className="max-w-xl space-y-6">
+    <div className="max-w-6xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Receipts</h1>
-        <p className="mt-1 text-sm text-stone-600">
-          Every receipt shows your business name and the store’s name and address (from Locations). Add these to show more. Leave a field blank to leave it off.
+        <p className="mt-1 max-w-2xl text-sm text-stone-600">
+          Choose what your receipts show, change the words, and drag the blocks into the order you want. The preview updates as you go; printed, emailed and
+          thermal-printer receipts all follow it once you save.
         </p>
       </div>
-      <ActionForm action={saveReceiptSettings.bind(null, tenantId)} className="card grid gap-3">
-        <label className="block text-sm">
-          Phone
-          <input name="phone" defaultValue={s.phone} placeholder="(312) 555-0100" className="input mt-1" />
-        </label>
-        <label className="block text-sm">
-          Website
-          <input name="website" defaultValue={s.website} placeholder="cornercafe.com" className="input mt-1" />
-        </label>
-        <label className="block text-sm">
-          Message at the bottom
-          <textarea name="footer" defaultValue={s.footer} rows={3} maxLength={300} placeholder="Thanks for visiting! Returns within 30 days with receipt." className="input mt-1" />
-        </label>
-        <button className="btn justify-self-start">Save</button>
-      </ActionForm>
+      <ReceiptEditor
+        initial={layout}
+        sample={sample}
+        logoSrc={current.logoUpdatedAt ? `/b/${tenantId}/business/logo?v=${encodeURIComponent(current.logoUpdatedAt)}` : null}
+        save={saveReceiptSettings.bind(null, tenantId)}
+        readOnly={!editable}
+      />
       <p className="text-sm text-stone-600">
-        Print receipts from any sale’s page, or from the register app after a sale. Receipt printers that work with your computer, AirPrint or Android printing all work; the layout fits 80 mm paper.
+        Print receipts from any sale’s page, or from the register app after a sale. The layout fits 80 mm and 58 mm receipt paper. Your logo is set on Business
+        details.
       </p>
     </div>
   );
