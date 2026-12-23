@@ -558,3 +558,44 @@ export interface ReorderGroup {
   supplier: { id: string; name: string } | null;
   items: ReorderItem[];
 }
+
+/** One row of the Sales history page: a sale rung up here, or one imported from the old system. */
+export interface SalesHistoryRow {
+  source: 'ample' | 'imported';
+  id: string;
+  at: string;
+  dateOnly: boolean;
+  receipt: string | null;
+  locationId: string;
+  locationName: string;
+  customerId: string | null;
+  customerName: string | null;
+  cashier: string | null;
+  paymentMethods: string[];
+  items: number;
+  taxMinor: number;
+  totalMinor: number;
+  refundedMinor: number;
+  status: 'completed' | 'voided';
+  description: string | null;
+}
+
+export interface SalesHistoryPage {
+  rows: SalesHistoryRow[];
+  nextCursor: string | null;
+  summary: { sales: number; totalMinor: number; taxMinor: number; refundedMinor: number } | null;
+}
+
+export interface ImportedSale {
+  id: string;
+  soldOn: string;
+  receipt: string | null;
+  locationId: string;
+  locationName: string;
+  customerId: string | null;
+  customerName: string | null;
+  lines: { sku: string | null; description: string; quantity: number; totalMinor: number; taxMinor: number }[];
+  subtotalMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+}

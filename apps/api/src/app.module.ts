@@ -39,6 +39,7 @@ import { MerchantController } from './payments/merchant.controller';
 import { CardReadersController } from './payments/card-readers.controller';
 import { MerchantService } from './payments/merchant.service';
 import { ReceiptsController } from './sales/receipts.controller';
+import { SalesHistoryController } from './sales/sales-history.controller';
 import { TerminalController } from './terminal/terminal.controller';
 import { BillingController, BillingWebhookController } from './billing/billing.controller';
 import { BillingJobs } from './billing/billing.jobs';
@@ -124,6 +125,7 @@ export class AppModule {
         RegistersController,
         SalesController,
         ReceiptsController,
+        SalesHistoryController,
         WebhooksController,
         ShopifyController,
         ShopifyWebhookController,
