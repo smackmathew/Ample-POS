@@ -1,8 +1,8 @@
-@import 'tailwindcss';
+@import "tailwindcss";
 
 /*
  * Colours from the Ample POS logo: navy #0B2E50 and green #21B561.
- * - navy: primary buttons and headings
+ * - navy: primary buttons and headings; with navy-tint, the selected menu item and its group's border
  * - brand: the logo green darkened to #13803F so text and links on white pass AA (5:1)
  * - brand-bright: the logo green itself, for accents only (never text on white)
  * The teal scale is remapped to the same green, so older teal-* classes follow along.
@@ -11,6 +11,8 @@
   --color-navy: #0b2e50;
   --color-navy-strong: #072240;
   --color-navy-soft: #eef3f8;
+  /* The logo navy as pale as brand-soft (same hue, ~94% lightness): the selected menu item. */
+  --color-navy-tint: #e7eff6;
   --color-brand: #13803f;
   --color-brand-strong: #0f6e37;
   --color-brand-soft: #eaf7ef;
