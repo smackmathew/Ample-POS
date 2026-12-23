@@ -51,6 +51,10 @@ packages/sync    API client and offline sync engine shared by devices
   that only act for `app.user_id`.
 - The audit log is append-only for `pos_app`.
 - Members can only grant, or act on holders of, permissions they hold themselves.
+- Roles are edited on one grid: permissions down the side, roles across the top.
+  One save (`PUT /roles/permissions`) covers every role in a single transaction
+  and skips roles that didn't change, so a member can save the grid without
+  touching roles they may not change. The grid greys out those boxes.
 
 ## How inventory works
 

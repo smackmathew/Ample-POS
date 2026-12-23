@@ -11,6 +11,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
 } from '@nestjs/common';
 import { schema } from '@pos/db';
 import { knownPermissionKeys } from '@pos/modules';
@@ -37,6 +38,15 @@ const updateBody = z
   .object({ name: z.string().trim().min(1).max(60), permissions })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'provide at least one field');
+
+/** Every role's permissions at once, from the permission grid. Roles left out are not touched. */
+const gridBody = z.object({
+  roles: z
+    .array(z.object({ id: z.string().uuid(), permissions }))
+    .min(1)
+    .max(100)
+    .refine((list) => new Set(list.map((r) => r.id)).size === list.length, 'each role may appear once'),
+});
 
 function assertKnown(list: string[]): void {
   const known = knownPermissionKeys();
@@ -75,6 +85,33 @@ export class RolesController {
       .returning();
     await this.events.record('role.created', { type: 'role', id: role!.id }, body);
     return role;
+  }
+
+  /**
+   * Saves the permission grid. The request runs in one transaction, so either every changed role
+   * is saved or none is. Roles whose permissions are unchanged are skipped, so a member can save
+   * the grid even when it shows roles they may not change, as long as they leave those alone.
+   */
+  @RequirePermission('roles.manage')
+  @Put('permissions')
+  async saveGrid(@Body(new ZodPipe(gridBody)) body: z.infer<typeof gridBody>) {
+    let updated = 0;
+    for (const { id, permissions: next } of body.roles) {
+      const role = await this.find(id);
+      const before = [...role.permissions].sort();
+      if (before.length === next.length && before.every((p, i) => p === next[i])) continue;
+      if (role.key === 'owner') throw new ForbiddenException('The owner role cannot be changed');
+      assertKnown(next);
+      assertCanDelegate(role.permissions);
+      assertCanDelegate(next);
+      await this.db.tx.update(schema.roles).set({ permissions: next }).where(eq(schema.roles.id, id));
+      await this.events.record('role.updated', { type: 'role', id }, {
+        added: next.filter((p) => !before.includes(p)),
+        removed: before.filter((p) => !next.includes(p)),
+      });
+      updated++;
+    }
+    return { updated };
   }
 
   @RequirePermission('roles.manage')

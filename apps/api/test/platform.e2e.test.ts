@@ -226,6 +226,53 @@ describe('permissions and roles', () => {
     await owner.patch(`/roles/${ownerRole.id}`, { name: 'Boss' }).expect(403);
   });
 
+  it('saves the permission grid in one go, all or nothing', async () => {
+    const owner = await Client.signIn(app);
+    await owner.createBusiness();
+    const lead = (await owner.post('/roles', { name: 'Shift lead', permissions: ['members.read', 'roles.manage'] }).expect(201)).body;
+    type R = { id: string; key: string; permissions: string[] };
+    const roles = async (c: Client) => (await c.get('/roles').expect(200)).body as R[];
+    const [ownerRole, manager, staff] = await roles(owner);
+    const grid = (list: R[]) => ({ roles: list.map((r) => ({ id: r.id, permissions: r.permissions })) });
+
+    // Saving the grid unchanged touches nothing, owner column included.
+    expect((await owner.put('/roles/permissions', grid(await roles(owner))).expect(200)).body).toEqual({ updated: 0 });
+
+    // One save changes several roles.
+    const next = (await roles(owner)).map((r) =>
+      r.key === 'staff' ? { ...r, permissions: [...r.permissions, 'members.read'] } : r.key === lead.key ? { ...r, permissions: ['members.read', 'roles.manage', 'audit.read'] } : r,
+    );
+    expect((await owner.put('/roles/permissions', grid(next)).expect(200)).body).toEqual({ updated: 2 });
+    const after = await roles(owner);
+    expect(after.find((r) => r.key === 'staff')!.permissions).toContain('members.read');
+    expect(after.find((r) => r.key === lead.key)!.permissions).toContain('audit.read');
+
+    // A bad entry rolls the whole save back.
+    const bad = after.map((r) => (r.key === 'staff' ? { ...r, permissions: [] } : r.key === 'manager' ? { ...r, permissions: ['pos.sel'] } : r));
+    await owner.put('/roles/permissions', grid(bad)).expect(400);
+    expect((await roles(owner)).find((r) => r.key === 'staff')!.permissions).toContain('members.read');
+    await owner.put('/roles/permissions', { roles: [{ id: ownerRole!.id, permissions: [] }] }).expect(403);
+    await owner.put('/roles/permissions', { roles: [{ id: staff!.id, permissions: [] }, { id: staff!.id, permissions: [] }] }).expect(400);
+
+    // A member who manages roles can save the grid as long as they leave alone what they may not change.
+    const member = await owner.invite(await Client.signIn(app), lead.key);
+    const seen = await roles(member);
+    expect((await member.put('/roles/permissions', grid(seen)).expect(200)).body).toEqual({ updated: 0 });
+    const helper = (await owner.post('/roles', { name: 'Helper', permissions: ['members.read'] }).expect(201)).body;
+    const giveHelperAudit = (await roles(member)).map((r) => (r.id === helper.id ? { ...r, permissions: ['audit.read', 'members.read'] } : r));
+    expect((await member.put('/roles/permissions', grid(giveHelperAudit)).expect(200)).body).toEqual({ updated: 1 });
+    // ...but not grant what they don't hold, or change a role holding more than they do (Staff can sell; they can't).
+    await member.put('/roles/permissions', { roles: [{ id: helper.id, permissions: ['billing.manage'] }] }).expect(403);
+    await member.put('/roles/permissions', { roles: [{ id: staff!.id, permissions: [...staff!.permissions, 'audit.read'] }] }).expect(403);
+    await member.put('/roles/permissions', { roles: [{ id: manager!.id, permissions: [] }] }).expect(403);
+
+    // Another business's role is not found.
+    const other = await Client.signIn(app);
+    await other.createBusiness('Other Shop');
+    await other.put('/roles/permissions', { roles: [{ id: staff!.id, permissions: [] }] }).expect(404);
+    expect((await roles(owner)).find((r) => r.key === 'staff')!.permissions).toContain('members.read');
+  });
+
   it('keeps at least one active owner', async () => {
     const owner = await Client.signIn(app);
     await owner.createBusiness();
