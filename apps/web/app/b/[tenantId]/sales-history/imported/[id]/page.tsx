@@ -38,6 +38,13 @@ export default async function ImportedSalePage({ params }: { params: Promise<{ t
             </>
           )}
         </p>
+        {(sale.cashier || sale.paidWith) && (
+          <p className="mt-1 text-sm text-stone-600">
+            {sale.cashier && <>Cashier {sale.cashier}</>}
+            {sale.cashier && sale.paidWith && ' · '}
+            {sale.paidWith && <>Paid with {sale.paidWith}</>}
+          </p>
+        )}
       </div>
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">

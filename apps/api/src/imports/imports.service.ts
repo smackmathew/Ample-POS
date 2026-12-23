@@ -1566,22 +1566,32 @@ export class ImportsService {
     const h = schema.salesHistory;
     const lineKey = (x: { receipt: string | null; soldOn: string; sku: string | null; quantity: number; totalMinor: number }) =>
       [x.receipt, x.soldOn, x.sku ?? '', x.quantity, x.totalMinor].join('|');
-    const already = new Map<string, number>();
+    type Earlier = { id: number; cashier: string | null; paidWith: string | null };
+    const already = new Map<string, Earlier[]>();
     const receiptList = [...new Set(data.flatMap((d) => (d.receipt ? [d.receipt] : [])))];
     for (let i = 0; i < receiptList.length; i += 1000) {
       const found = await this.db.tx
-        .select({ receipt: h.receipt, soldOn: h.soldOn, sku: h.sku, quantity: h.quantity, totalMinor: h.totalMinor })
+        .select({ id: h.id, receipt: h.receipt, soldOn: h.soldOn, sku: h.sku, quantity: h.quantity, totalMinor: h.totalMinor, cashier: h.cashier, paidWith: h.paidWith })
         .from(h)
         .where(and(eq(h.locationId, batch.locationId!), inArray(h.receipt, receiptList.slice(i, i + 1000)), sql`${h.batchId} <> ${batch.id}`));
-      for (const f of found) already.set(lineKey(f), (already.get(lineKey(f)) ?? 0) + 1);
+      for (const f of found) already.set(lineKey(f), [...(already.get(lineKey(f)) ?? []), f]);
     }
+    // A line already here that this file knows more about (cashier, how it was paid) gets those filled in.
+    const fillIn: { id: number; cashier: string | null; paidWith: string | null }[] = [];
     const fresh = data.filter((d) => {
       if (!d.receipt) return true;
-      const n = already.get(lineKey(d)) ?? 0;
-      if (!n) return true;
-      already.set(lineKey(d), n - 1);
+      const earlier = already.get(lineKey(d))?.shift();
+      if (!earlier) return true;
+      if ((!earlier.cashier && d.cashier) || (!earlier.paidWith && d.paidWith)) fillIn.push({ id: earlier.id, cashier: d.cashier, paidWith: d.paidWith });
       return false;
     });
+    for (let i = 0; i < fillIn.length; i += 500) {
+      const rows = fillIn.slice(i, i + 500).map((f) => sql`(${f.id}::bigint, ${f.cashier}::text, ${f.paidWith}::text)`);
+      await this.db.tx.execute(sql`
+        update sales_history set cashier = coalesce(sales_history.cashier, v.cashier), paid_with = coalesce(sales_history.paid_with, v.paid_with)
+        from (values ${sql.join(rows, sql`, `)}) as v(id, cashier, paid_with)
+        where sales_history.id = v.id`);
+    }
     const values = fresh.map((d) => ({
       tenantId,
       batchId: batch.id,
@@ -1595,6 +1605,8 @@ export class ImportsService {
       quantity: d.quantity,
       totalMinor: d.totalMinor,
       taxMinor: d.taxMinor,
+      cashier: d.cashier,
+      paidWith: d.paidWith,
     }));
     for (let i = 0; i < values.length; i += 500) await this.db.tx.insert(schema.salesHistory).values(values.slice(i, i + 500));
     const receipts = new Set(data.map((d, i) => d.receipt ?? `line-${i}`)).size;
@@ -1610,10 +1622,16 @@ export class ImportsService {
         alreadyImported: data.length - fresh.length,
         alreadyImportedMinor: data.reduce((t, d) => t + d.totalMinor + d.taxMinor, 0) - fresh.reduce((t, d) => t + d.totalMinor + d.taxMinor, 0),
         alreadyImportedTaxMinor: data.reduce((t, d) => t + d.taxMinor, 0) - fresh.reduce((t, d) => t + d.taxMinor, 0),
+        filledIn: fillIn.length,
       },
       failures,
       ...(data.length > fresh.length
-        ? { notes: [`${data.length - fresh.length} sales lines were already in Ample POS from an earlier import and were skipped.`] }
+        ? {
+            notes: [
+              `${data.length - fresh.length} sales lines were already in Ample POS from an earlier import and were skipped.` +
+                (fillIn.length ? ` ${fillIn.length} of them got their cashier or payment filled in.` : ''),
+            ],
+          }
         : {}),
     };
   }

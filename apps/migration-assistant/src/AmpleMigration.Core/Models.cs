@@ -48,7 +48,11 @@ public sealed record SalesReceipt(
     bool IsReturn,
     bool IsVoided,
     decimal? Tax,
-    IReadOnlyList<SalesReceiptLine> Lines);
+    IReadOnlyList<SalesReceiptLine> Lines,
+    /// <summary>The employee who rang it up.</summary>
+    string? Cashier = null,
+    /// <summary>How it was paid, e.g. "Cash, Visa".</summary>
+    string? PaidWith = null);
 
 /// <summary>Everything read from one QuickBooks POS company.</summary>
 public sealed class QbposData

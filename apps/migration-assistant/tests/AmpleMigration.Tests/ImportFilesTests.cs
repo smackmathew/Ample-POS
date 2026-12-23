@@ -29,7 +29,7 @@ public class ImportFilesTests
         d.Vendors.Add(new Vendor("V1", "Acme Supply", "Jo", "Park", "jo@acme.example", "555-123-4567"));
         d.Vendors.Add(new Vendor("V2", null, null, null, null, null));
         d.SalesReceipts.Add(new SalesReceipt("T1", "2001", new DateOnly(2024, 3, 14), "C1", false, false, 20.88m,
-            new[] { new SalesReceiptLine("1001", "Rain Jacket", 2, 129m, 258m), new SalesReceiptLine(null, "Gift wrap", 1, 3m, 3m) }));
+            new[] { new SalesReceiptLine("1001", "Rain Jacket", 2, 129m, 258m), new SalesReceiptLine(null, "Gift wrap", 1, 3m, 3m) }, "Sam", "Visa, Cash"));
         d.SalesReceipts.Add(new SalesReceipt("T2", "2002", new DateOnly(2024, 3, 15), null, true, false, 0.96m, new[] { new SalesReceiptLine("1004", "Mug", 1, 12m, 12m) }));
         d.SalesReceipts.Add(new SalesReceipt("T3", "2003", new DateOnly(2024, 4, 2), null, false, true, 0, new[] { new SalesReceiptLine("1004", "Mug", 1, 12m, 12m) }));
         d.SalesReceipts.Add(new SalesReceipt("T4", "2004", new DateOnly(2024, 4, 20), null, false, false, null, new[] { new SalesReceiptLine("1004", "Mug", 3, 12m, null) }));
@@ -79,13 +79,13 @@ public class ImportFilesTests
     public void Sales_share_tax_across_lines_make_returns_negative_and_leave_out_voids()
     {
         var csv = Assert.Single(ImportFiles.Sales(Data())).Csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer,EMail", csv[0]);
+        Assert.Equal("Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer,EMail,Cashier,Paid With", csv[0]);
         // $20.88 tax over $258 + $3: 20.64 and the 0.24 left over.
-        Assert.Equal("2001,2024-03-14,1001,Rain Jacket,2,258.00,20.64,Ana Lopez,ana@example.com", csv[1]);
-        Assert.Equal("2001,2024-03-14,,Gift wrap,1,3.00,0.24,Ana Lopez,ana@example.com", csv[2]);
-        Assert.Equal("2002,2024-03-15,1004,Mug,-1,-12.00,-0.96,,", csv[3]);
+        Assert.Equal("2001,2024-03-14,1001,Rain Jacket,2,258.00,20.64,Ana Lopez,ana@example.com,Sam,\"Visa, Cash\"", csv[1]);
+        Assert.Equal("2001,2024-03-14,,Gift wrap,1,3.00,0.24,Ana Lopez,ana@example.com,Sam,\"Visa, Cash\"", csv[2]);
+        Assert.Equal("2002,2024-03-15,1004,Mug,-1,-12.00,-0.96,,,,", csv[3]);
         // No extended price: price times quantity. The voided receipt 2003 isn't there.
-        Assert.Equal("2004,2024-04-20,1004,Mug,3,36.00,0.00,,", csv[4]);
+        Assert.Equal("2004,2024-04-20,1004,Mug,3,36.00,0.00,,,,", csv[4]);
         Assert.Equal(5, csv.Length);
     }
 

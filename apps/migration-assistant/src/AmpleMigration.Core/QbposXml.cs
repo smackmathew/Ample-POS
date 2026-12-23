@@ -154,6 +154,28 @@ public static class QbposXml
             type.Contains("Return", StringComparison.OrdinalIgnoreCase),
             state.Contains("Void", StringComparison.OrdinalIgnoreCase),
             Number(e, "TaxAmount"),
-            lines);
+            lines,
+            Text(e, "Cashier"),
+            PaidWith(e));
+    }
+
+    /// <summary>The tender lists of a QuickBooks POS sales receipt, and what each is called on a receipt.</summary>
+    private static readonly (string Element, string Name)[] Tenders =
+    {
+        ("TenderCashRet", "Cash"), ("TenderCreditCardRet", "Credit card"), ("TenderDebitCardRet", "Debit card"), ("TenderCheckRet", "Check"),
+        ("TenderGiftCardRet", "Gift card"), ("TenderGiftRet", "Gift certificate"), ("TenderAccountRet", "Account"), ("TenderDepositRet", "Deposit"),
+    };
+
+    /// <summary>How a receipt was paid: "Cash", or "Cash, Visa" (cash first, then cards and the rest; a card by its name when it has one).</summary>
+    public static string? PaidWith(XElement receipt)
+    {
+        var names = new List<string>();
+        foreach (var (element, name) in Tenders)
+            foreach (var t in receipt.Elements(element))
+            {
+                var label = element == "TenderCreditCardRet" ? Text(t, "CardName") ?? name : name;
+                if (!names.Contains(label, StringComparer.OrdinalIgnoreCase)) names.Add(label);
+            }
+        return names.Count == 0 ? null : string.Join(", ", names);
     }
 }

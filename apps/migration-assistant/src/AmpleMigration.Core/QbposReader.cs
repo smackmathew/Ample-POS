@@ -58,6 +58,8 @@ public sealed class QbposReader(IQbposConnection connection, Diagnostics? diagno
     public static readonly string[] SalesFields =
     {
         "TxnID", "SalesReceiptNumber", "TxnDate", "CustomerListID", "SalesReceiptType", "TxnState", "TaxAmount", "SalesReceiptItemRet",
+        "Cashier", "TenderAccountRet", "TenderCashRet", "TenderCheckRet", "TenderCreditCardRet", "TenderDebitCardRet", "TenderDepositRet",
+        "TenderGiftRet", "TenderGiftCardRet",
     };
 
     private readonly HashSet<string> fieldsRefused = new();

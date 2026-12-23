@@ -129,4 +129,44 @@ describe('sales history', () => {
     expect((await other.owner.get('/sales-history').expect(200)).body).toMatchObject({ rows: [], summary: { sales: 0 } });
     await other.owner.get(`/sales-history/imported/${jacket.id}`).expect(404);
   });
+
+  it('shows the cashier and how imported sales were paid, and fills them in when the same sales are sent again', async () => {
+    const { owner, store } = await shop();
+    const run = async (csv: string) => {
+      const ps = (await owner.post('/imports', { kind: 'sales', source: 'qbpos', fileName: 'sales.csv', csv, locationId: store.id }).expect(201)).body;
+      return (await owner.post(`/imports/${ps.batch.id}/commit`).expect(200)).body;
+    };
+    // Imported before the Assistant read the cashier and tenders.
+    const before = await run(
+      ['Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer,EMail', '3001,5/1/2024,,Mug,1,12.00,0.96,,', '3001,5/1/2024,,Gift wrap,1,3.00,0.24,,'].join('\n'),
+    );
+    expect(before).toMatchObject({ created: 2 });
+    const bare = (await owner.get('/sales-history').expect(200)).body.rows[0];
+    expect(bare).toMatchObject({ receipt: '3001', cashier: null, paymentMethods: [] });
+
+    // The Assistant's file now: the same receipt again with its cashier and tenders, and a new one.
+    const header = 'Receipt #,Date,Item Number,Item Name,Qty,Ext Price,Tax,Customer,EMail,Cashier,Paid With';
+    const again = await run(
+      [
+        header,
+        '3001,5/1/2024,,Mug,1,12.00,0.96,,,Sam,"Cash, Visa"',
+        '3001,5/1/2024,,Gift wrap,1,3.00,0.24,,,Sam,"Cash, Visa"',
+        '3002,5/2/2024,,Mug,2,24.00,1.92,,,Lee,Check',
+      ].join('\n'),
+    );
+    expect(again).toMatchObject({ created: 1, alreadyImported: 2, filledIn: 2 });
+    const rows = (await owner.get('/sales-history').expect(200)).body.rows;
+    expect(rows.map((r: { receipt: string; cashier: string; paymentMethods: string[] }) => [r.receipt, r.cashier, r.paymentMethods])).toEqual([
+      ['3002', 'Lee', ['Check']],
+      ['3001', 'Sam', ['Cash', 'Visa']],
+    ]);
+    expect((await owner.get('/sales-history?q=sam').expect(200)).body.rows.map((r: { receipt: string }) => r.receipt)).toEqual(['3001']);
+    const detail = (await owner.get(`/sales-history/imported/${rows[1].id}`).expect(200)).body;
+    expect(detail).toMatchObject({ cashier: 'Sam', paidWith: 'Cash, Visa' });
+
+    // Sending it a third time changes nothing, and what's filled in is never overwritten.
+    const third = await run([header, '3001,5/1/2024,,Mug,1,12.00,0.96,,,Someone else,Cash'].join('\n'));
+    expect(third).toMatchObject({ created: 0, alreadyImported: 1, filledIn: 0 });
+    expect((await owner.get(`/sales-history/imported/${rows[1].id}`).expect(200)).body).toMatchObject({ cashier: 'Sam', paidWith: 'Cash, Visa' });
+  });
 });

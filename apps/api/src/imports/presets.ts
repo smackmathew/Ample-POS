@@ -264,6 +264,20 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
     { key: 'tax', label: 'Tax', qbpos: ['Tax', 'Tax Amount', 'Sales Tax'], ample: ['Tax'], other: ['Tax', 'Tax Amount', 'Sales Tax'] },
     { key: 'customer', label: 'Customer name', qbpos: ['Customer', 'Customer Name', 'Bill To'], ample: ['Customer'], other: ['Customer', 'Customer Name'] },
     { key: 'email', label: 'Customer email', qbpos: ['EMail', 'Email', 'Customer Email'], ample: ['Email'], other: ['Email', 'Customer Email'] },
+    {
+      key: 'cashier',
+      label: 'Cashier',
+      qbpos: ['Cashier', 'Associate', 'Clerk'],
+      ample: ['Cashier'],
+      other: ['Cashier', 'Clerk', 'Employee', 'Associate', 'Sales Rep', 'Staff'],
+    },
+    {
+      key: 'paidWith',
+      label: 'Paid with',
+      qbpos: ['Paid With', 'Tender', 'Tender Type', 'Payment Method'],
+      ample: ['Paid With'],
+      other: ['Paid With', 'Payment Method', 'Payment Type', 'Payment', 'Tender', 'Tender Type'],
+    },
   ],
 };
 
@@ -369,6 +383,8 @@ export interface SaleHistoryRow {
   taxMinor: number;
   customerName: string | null;
   customerEmail: string | null;
+  cashier: string | null;
+  paidWith: string | null;
 }
 export type NormalizedRow<T> = { line: number; data: T | null; errors: string[] };
 
@@ -524,6 +540,8 @@ export function normalize(kind: ImportKind, headers: string[], rows: string[][],
           taxMinor: tax,
           customerName: get('customer').slice(0, 120) || null,
           customerEmail: emailOf(get('email'), []),
+          cashier: get('cashier').slice(0, 60) || null,
+          paidWith: get('paidWith').slice(0, 120) || null,
         } satisfies SaleHistoryRow,
       };
     }

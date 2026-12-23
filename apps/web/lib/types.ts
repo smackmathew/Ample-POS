@@ -594,6 +594,8 @@ export interface ImportedSale {
   locationName: string;
   customerId: string | null;
   customerName: string | null;
+  cashier: string | null;
+  paidWith: string | null;
   lines: { sku: string | null; description: string; quantity: number; totalMinor: number; taxMinor: number }[];
   subtotalMinor: number;
   taxMinor: number;
