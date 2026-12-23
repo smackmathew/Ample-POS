@@ -10,6 +10,7 @@ import { Events } from '../core/events';
 import { currentTenant, currentUserId } from '../core/request-context';
 import { ZodPipe } from '../core/zod';
 import { standing } from '../billing/standing';
+import { prepareReceiptLogo } from '../sales/receipt-logo';
 import { enabledModuleIds } from './modules.controller';
 
 /** Logos are capped at 1 MB; base64 adds a third, so the text may be up to about 1.4 MB. */
@@ -60,7 +61,7 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/schedule': 'Team',
   '/tasks': 'Team',
   '/tasks/manage': 'Team',
-  '/receipts': 'Settings',
+  '/receipts': 'Checkout',
   '/sync': 'Settings',
 };
 
@@ -83,7 +84,7 @@ const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
   // The people and what they may do first, then their hours and tasks, then the record of what they did.
   Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage', '/audit'],
   // The business's own setup first, then tool settings, then billing and data.
-  Settings: ['/business', '/locations', '/tools', '/receipts', '/devices', '/sync', '/billing', '/import', '/developers'],
+  Settings: ['/business', '/locations', '/tools', '/devices', '/sync', '/billing', '/import', '/developers'],
 };
 
 @Controller()
@@ -161,6 +162,10 @@ export class TenantController {
     if (bytes.length > LOGO_MAX_BYTES) throw new BadRequestException('The logo must be 1 MB or smaller');
     const contentType = sniffLogoType(bytes);
     if (!contentType) throw new BadRequestException('The logo must be a PNG, JPEG or WebP image');
+    // It must also open as an image, since receipts print it.
+    await prepareReceiptLogo(bytes).catch(() => {
+      throw new BadRequestException('That image couldn’t be read. Try saving it again as a PNG or JPEG.');
+    });
     const row = { tenantId, contentType, bytes, updatedBy: currentUserId(), updatedAt: new Date() };
     const [saved] = await this.db.tx
       .insert(schema.tenantLogos)

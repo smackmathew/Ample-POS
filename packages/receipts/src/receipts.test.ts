@@ -47,6 +47,15 @@ describe('receipts', () => {
     for (const line of text.split('\n')) expect(line.length).toBeLessThanOrEqual(40);
   });
 
+  it('shows the logo above the business name, from the receipt or a cid: for email', () => {
+    const logo = { png: 'iVBORw0KGgo=', raster: { width: 8, height: 1, data: 'AA==' } };
+    const html = receiptHtml({ ...receipt, logo });
+    expect(html).toContain('<img class="logo" src="data:image/png;base64,iVBORw0KGgo="');
+    expect(html.indexOf('class="logo"')).toBeLessThan(html.indexOf('<h1>'));
+    expect(receiptHtml({ ...receipt, logo }, { logoSrc: 'cid:logo' })).toContain('src="cid:logo"');
+    expect(receiptHtml(receipt)).not.toContain('class="logo"');
+  });
+
   it('escapes HTML and marks voided sales', () => {
     const html = receiptHtml({ ...receipt, status: 'voided' });
     expect(html).toContain('Muffin &lt;blueberry&gt;');

@@ -12,6 +12,8 @@ import { ZodPipe } from '../core/zod';
 import { formatCode } from '../gift-cards/gift-cards.service';
 import { ItemDetails } from '../catalog/item-details.service';
 import { CustomerAccounts } from '../customers/customer-accounts.service';
+import { currentTenant } from '../core/request-context';
+import { cachedReceiptLogo } from './receipt-logo';
 import { SalesService } from './sales.service';
 
 /** Without an email, the receipt goes to the sale's customer. */
@@ -51,7 +53,9 @@ export class ReceiptsController {
     this.limiter.check(`receipt:${id}`, 5, 'This receipt was just sent several times. Try again in a few minutes.');
     this.limiter.hit(`receipt:${id}`, 60 * 60_000);
     const subject = `Your receipt from ${receipt.business.name}${receipt.receiptNumber ? ` (#${receipt.receiptNumber})` : ''}`;
-    await this.mailer.send(to, subject, receiptText(receipt), receiptHtml(receipt, { title: subject }));
+    // Email apps block images written into the message, so the logo goes along as an inline attachment.
+    const attachments = receipt.logo ? [{ filename: 'logo.png', content: receipt.logo.png, contentId: 'logo' }] : [];
+    await this.mailer.send(to, subject, receiptText(receipt), receiptHtml(receipt, { title: subject, logoSrc: 'cid:logo' }), attachments);
     await this.events.audit(
       'sale.receipt_emailed',
       { type: 'sale', id },
@@ -60,16 +64,27 @@ export class ReceiptsController {
     return { sent: true };
   }
 
+  /** A logo that can't be read is left off the receipt rather than stopping it. */
+  private async logoFor(row: { updatedAt: Date; bytes: Buffer }) {
+    try {
+      return await cachedReceiptLogo(currentTenant().tenantId, row.updatedAt, row.bytes);
+    } catch {
+      return null;
+    }
+  }
+
   private async build(sale: Awaited<ReturnType<SalesService['getSale']>>): Promise<Receipt> {
     const tx = this.db.tx;
-    const [[tenant], [location], [cashier]] = await Promise.all([
+    const [[tenant], [location], [cashier], [logoRow]] = await Promise.all([
       tx.select({ name: schema.tenants.name, settings: schema.tenants.receiptSettings }).from(schema.tenants),
       tx
         .select({ name: schema.locations.name, address: schema.locations.address, timezone: schema.locations.timezone })
         .from(schema.locations)
         .where(eq(schema.locations.id, sale.locationId)),
       tx.select({ name: schema.users.displayName, email: schema.users.email }).from(schema.users).where(eq(schema.users.id, sale.createdBy)),
+      tx.select().from(schema.tenantLogos),
     ]);
+    const logo = logoRow ? await this.logoFor(logoRow) : null;
     const settings = tenant!.settings ?? {};
     // Balances go on the receipt when this sale touched the customer's account.
     const paid = sale.payments.filter((p) => p.status === 'succeeded');
@@ -80,6 +95,7 @@ export class ReceiptsController {
     return {
       saleId: sale.id,
       business: { name: tenant!.name, phone: settings.phone || null, website: settings.website || null, footer: settings.footer || null },
+      logo,
       location: { name: location!.name, address: location!.address, timezone: location!.timezone },
       receiptNumber: sale.receiptNumber,
       status: sale.status,

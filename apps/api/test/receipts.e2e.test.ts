@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import sharp from 'sharp';
 import { MAIL_FETCH } from '../src/core/mailer';
 import { Client, createTestApp, unique } from './helpers';
 
-const outbox: { to: string[]; subject: string; text: string; html?: string }[] = [];
+const outbox: { to: string[]; subject: string; text: string; html?: string; attachments?: { filename: string; content: string; content_id?: string }[] }[] = [];
 const fakeResend = (async (_url: string, init: RequestInit) => {
   outbox.push(JSON.parse(String(init.body)));
   return new Response('{"id":"email_1"}', { status: 200 });
@@ -61,6 +62,35 @@ describe('receipts', () => {
       totalMinor: 990,
       payments: [{ method: 'cash', tenderedMinor: 2000, changeMinor: 1010 }],
     });
+  });
+
+  it('puts the business logo on the receipt: a small image and thermal-printer dots, and inline in the email', async () => {
+    const { owner, sale } = await paidSale(app);
+    await owner.post(`/sales/${sale.id}/payments`, { id: randomUUID(), method: 'cash', tenderedMinor: 990 }).expect(201);
+    expect((await owner.get(`/sales/${sale.id}/receipt`).expect(200)).body.logo).toBeNull();
+
+    // A wide, partly transparent logo: black left half, transparent right half.
+    const wide = await sharp({ create: { width: 800, height: 200, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: { create: { width: 400, height: 200, channels: 4, background: '#000000' } }, left: 0, top: 0 }])
+      .png()
+      .toBuffer();
+    await owner.put('/tenant/logo', { data: wide.toString('base64') }).expect(200);
+
+    const { logo } = (await owner.get(`/sales/${sale.id}/receipt`).expect(200)).body;
+    // Shrunk to fit a 58mm printer (384 dots), keeping its shape.
+    expect(logo.raster).toMatchObject({ width: 384, height: 96 });
+    const dots = Buffer.from(logo.raster.data, 'base64');
+    expect(dots.length).toBe(48 * 96);
+    // Black prints, transparent stays paper.
+    expect(dots[0]).toBe(0xff);
+    expect(dots[47]).toBe(0x00);
+    const meta = await sharp(Buffer.from(logo.png, 'base64')).metadata();
+    expect([meta.format, meta.width, meta.height]).toEqual(['png', 384, 96]);
+
+    await owner.post(`/sales/${sale.id}/receipt/email`, { email: 'customer@example.com' }).expect(200);
+    const mail = outbox.at(-1)!;
+    expect(mail.html).toContain('src="cid:logo"');
+    expect(mail.attachments).toEqual([{ filename: 'logo.png', content: logo.png, content_id: 'logo' }]);
   });
 
   it('emails a completed sale’s receipt, without keeping the address', async () => {

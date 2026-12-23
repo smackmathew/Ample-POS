@@ -3,6 +3,13 @@ import { APP_CONFIG, type AppConfig } from './config';
 
 export const MAIL_FETCH = Symbol('MAIL_FETCH');
 
+export interface MailAttachment {
+  filename: string;
+  /** Base64. */
+  content: string;
+  contentId?: string;
+}
+
 /** The sender's default, which no email service will accept. */
 export const PLACEHOLDER_FROM = 'Ample POS <no-reply@example.com>';
 
@@ -42,7 +49,8 @@ export class Mailer implements OnModuleInit {
     return Boolean(this.config.RESEND_API_KEY) || this.config.EMAIL_DEV_LOG === 'true';
   }
 
-  async send(to: string, subject: string, text: string, html?: string): Promise<void> {
+  /** `attachments` with a `contentId` show inline where the HTML says `cid:<contentId>`. */
+  async send(to: string, subject: string, text: string, html?: string, attachments: MailAttachment[] = []): Promise<void> {
     if (!this.config.RESEND_API_KEY) {
       this.logger.log(`[dev email] to ${to}: ${subject}\n${text}`);
       return;
@@ -50,7 +58,16 @@ export class Mailer implements OnModuleInit {
     const res = await this.fetchImpl('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: this.config.EMAIL_FROM, to: [to], subject, text, ...(html ? { html } : {}) }),
+      body: JSON.stringify({
+        from: this.config.EMAIL_FROM,
+        to: [to],
+        subject,
+        text,
+        ...(html ? { html } : {}),
+        ...(attachments.length
+          ? { attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, ...(a.contentId ? { content_id: a.contentId } : {}) })) }
+          : {}),
+      }),
     });
     if (!res.ok) {
       const raw = await res.text().catch(() => '');
