@@ -42,31 +42,6 @@ export default async function ManageChecklists({ params }: { params: Promise<{ t
         tabs={can(current.membership.permissions, 'tasks.complete') ? taskTabs(tenantId, true) : taskTabs(tenantId, true).slice(1)}
         current={`/b/${tenantId}/tasks/manage`}
       />
-      <ul className="space-y-3">
-        {lists.map((c) => (
-          <li key={c.id} className="card">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-medium">{c.title}</p>
-                <p className="text-sm text-stone-500">
-                  {when(c)} · {who(c)}
-                  {c.locationId ? ` · ${locations.find((l) => l.id === c.locationId)?.name}` : ' · all locations'}
-                </p>
-              </div>
-              <form action={archiveChecklist.bind(null, tenantId, c.id)}>
-                <button className="text-xs text-red-700 hover:underline">Archive</button>
-              </form>
-            </div>
-            <ol className="mt-2 list-decimal pl-5 text-sm text-stone-700">
-              {c.items.map((i) => (
-                <li key={i.id}>{i.label}</li>
-              ))}
-            </ol>
-          </li>
-        ))}
-        {lists.length === 0 && <li className="text-stone-500">No checklists yet.</li>}
-      </ul>
-
       <ActionForm action={createChecklist.bind(null, tenantId)} className="card space-y-3">
         <h2 className="font-medium">New checklist</h2>
         <input name="title" placeholder="e.g. Opening" required className="input" />
@@ -112,6 +87,30 @@ export default async function ManageChecklists({ params }: { params: Promise<{ t
         <textarea name="items" rows={5} placeholder={'One item per line\nCount the float\nTurn on lights'} required className="input" />
         <button className="btn">Create checklist</button>
       </ActionForm>
+      <ul className="space-y-3">
+        {lists.map((c) => (
+          <li key={c.id} className="card">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-medium">{c.title}</p>
+                <p className="text-sm text-stone-500">
+                  {when(c)} · {who(c)}
+                  {c.locationId ? ` · ${locations.find((l) => l.id === c.locationId)?.name}` : ' · all locations'}
+                </p>
+              </div>
+              <form action={archiveChecklist.bind(null, tenantId, c.id)}>
+                <button className="text-xs text-red-700 hover:underline">Archive</button>
+              </form>
+            </div>
+            <ol className="mt-2 list-decimal pl-5 text-sm text-stone-700">
+              {c.items.map((i) => (
+                <li key={i.id}>{i.label}</li>
+              ))}
+            </ol>
+          </li>
+        ))}
+        {lists.length === 0 && <li className="text-stone-500">No checklists yet.</li>}
+      </ul>
     </div>
   );
 }
