@@ -280,6 +280,8 @@ by the API. Written against Shopify Admin API version 2026-10.
 - **Scheduling.** Shifts start as drafts and staff see them only once the week
   is published. The database rejects overlapping shifts for the same person.
   With the time clock on, timecards show scheduled minutes next to worked.
+  The schedule has a Week view (shifts by person) and a Month view (a calendar
+  of the month, with Publish this month); a day's number opens its week.
 - **Tasks.** Checklists run once, daily or on chosen weekdays, for a person, a
   role or everyone at a location. Each day gets its own run; ticking an item
   records who and when, and an unfinished one-off list carries over. One-off
