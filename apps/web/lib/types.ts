@@ -9,6 +9,8 @@ export interface CurrentTenant {
   tenant: { id: string; name: string; slug: string; currency: string; receiptSettings: { footer?: string; phone?: string; website?: string } };
   membership: { id: string; role: { id: string; key: string }; permissions: string[] };
   enabledModules: string[];
+  /** When the business logo last changed; null without one. */
+  logoUpdatedAt: string | null;
   billing: TenantBilling | null;
   /** Set when Ample POS staff are viewing this business read-only. */
   support?: { expiresAt: string; reason: string } | null;

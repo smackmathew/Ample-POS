@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { can, type CurrentTenant } from '@/lib/types';
-import { renameBusiness } from '../actions';
+import { removeLogo, renameBusiness, uploadLogo } from '../actions';
 
 /** Who the business is: its name, and where the rest of setting it up lives. */
 export default async function BusinessPage({ params }: { params: Promise<{ tenantId: string }> }) {
@@ -41,6 +41,36 @@ export default async function BusinessPage({ params }: { params: Promise<{ tenan
           <p className="text-stone-600">Currency: {current.tenant.currency}</p>
         </div>
       )}
+      <div className="card space-y-3">
+        <h2 className="font-semibold">Logo</h2>
+        {current.logoUpdatedAt ? (
+          // eslint-disable-next-line @next/next/no-img-element -- served by our own route with the session
+          <img
+            src={`${base}/business/logo?v=${encodeURIComponent(current.logoUpdatedAt)}`}
+            alt={`${current.tenant.name} logo`}
+            className="max-h-32 max-w-full rounded border border-stone-200 bg-white object-contain p-2"
+          />
+        ) : (
+          <p className="text-sm text-stone-600">No logo yet.</p>
+        )}
+        {can(perms, 'tenant.manage') && !current.support && (
+          <>
+            <ActionForm action={uploadLogo.bind(null, tenantId)} className="grid gap-3">
+              <label className="block text-sm">
+                {current.logoUpdatedAt ? 'Replace logo' : 'Upload a logo'}
+                <input name="logo" type="file" accept="image/png,image/jpeg,image/webp" required className="mt-1 block text-sm" />
+              </label>
+              <p className="text-xs text-stone-500">PNG, JPEG or WebP, up to 1 MB.</p>
+              <button className="btn justify-self-start">Save logo</button>
+            </ActionForm>
+            {current.logoUpdatedAt && (
+              <ActionForm action={removeLogo.bind(null, tenantId)}>
+                <button className="text-sm text-red-700 hover:underline">Remove logo</button>
+              </ActionForm>
+            )}
+          </>
+        )}
+      </div>
       {steps.length > 0 && (
         <div className="card space-y-3">
           <h2 className="font-semibold">Setting up</h2>

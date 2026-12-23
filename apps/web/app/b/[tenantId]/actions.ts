@@ -117,6 +117,29 @@ export async function saveRole(tenantId: string, roleId: string | null, _: Actio
   });
 }
 
+const LOGO_MAX_BYTES = 1024 * 1024;
+
+/** Uploads the business logo (PNG, JPEG or WebP, at most 1 MB). The API checks the file's bytes too. */
+export async function uploadLogo(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  const file = form.get('logo');
+  if (!(file instanceof File) || file.size === 0) return { error: 'Choose an image file' };
+  if (file.size > LOGO_MAX_BYTES) return { error: 'The logo must be 1 MB or smaller' };
+  const data = Buffer.from(await file.arrayBuffer()).toString('base64');
+  return attempt(async () => {
+    await api('/tenant/logo', { tenantId, method: 'PUT', body: { data } });
+    revalidatePath(`/b/${tenantId}`, 'layout');
+    return { ok: 'Logo saved' };
+  });
+}
+
+export async function removeLogo(tenantId: string, _: ActionState): Promise<ActionState> {
+  return attempt(async () => {
+    await api('/tenant/logo', { tenantId, method: 'DELETE' });
+    revalidatePath(`/b/${tenantId}`, 'layout');
+    return { ok: 'Logo removed' };
+  });
+}
+
 export async function renameBusiness(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
   const name = str(form, 'name');
   if (!name) return { error: 'Enter the business name' };
