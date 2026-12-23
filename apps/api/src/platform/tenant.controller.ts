@@ -11,6 +11,7 @@ import { currentTenant, currentUserId } from '../core/request-context';
 import { ZodPipe } from '../core/zod';
 import { standing } from '../billing/standing';
 import { prepareReceiptLogo } from '../sales/receipt-logo';
+import { layoutText, RECEIPT_BLOCK_TYPES, resolveReceiptLayout } from '@pos/receipts';
 import { enabledModuleIds } from './modules.controller';
 
 /** Logos are capped at 1 MB; base64 adds a third, so the text may be up to about 1.4 MB. */
@@ -33,7 +34,20 @@ const optionalText = (max: number) =>
     .max(max)
     .optional()
     .transform((v) => v || undefined);
-const receiptSettingsBody = z.object({ footer: optionalText(300), phone: optionalText(40), website: optionalText(200) });
+const receiptBlock = z.object({
+  id: z.string().trim().min(1).max(40),
+  type: z.enum(RECEIPT_BLOCK_TYPES),
+  hidden: z.boolean().optional(),
+  text: z.string().max(300).optional(),
+  labels: z.record(z.string().max(20), z.string().max(40)).optional(),
+});
+/** The receipt layout from the Receipts page; the older phone / website / message fields still work alone. */
+const receiptSettingsBody = z.object({
+  layout: z.array(receiptBlock).max(40).optional(),
+  footer: optionalText(300),
+  phone: optionalText(40),
+  website: optionalText(200),
+});
 
 /**
  * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
@@ -191,7 +205,16 @@ export class TenantController {
   @Patch('tenant/receipt-settings')
   async updateReceiptSettings(@Body(new ZodPipe(receiptSettingsBody)) body: z.infer<typeof receiptSettingsBody>) {
     const { tenantId } = currentTenant();
-    const settings = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
+    const [current] = await this.db.tx.select({ settings: schema.tenants.receiptSettings }).from(schema.tenants);
+    let layout = resolveReceiptLayout(body.layout ? { layout: body.layout } : current?.settings);
+    if (!body.layout) {
+      // The older fields alone set those blocks' words.
+      const words = { phone: body.phone, website: body.website, message: body.footer } as const;
+      layout = layout.map((b) => (b.type in words ? { ...b, text: words[b.type as keyof typeof words] || undefined } : b));
+      layout = resolveReceiptLayout({ layout });
+    }
+    const derived = { phone: layoutText(layout, 'phone'), website: layoutText(layout, 'website'), footer: layoutText(layout, 'message') };
+    const settings = { layout, ...Object.fromEntries(Object.entries(derived).filter(([, v]) => v)) };
     await this.db.tx.update(schema.tenants).set({ receiptSettings: settings }).where(eq(schema.tenants.id, tenantId));
     await this.events.audit('tenant.receipt_settings_updated', { type: 'tenant', id: tenantId }, settings);
     return settings;

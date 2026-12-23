@@ -251,10 +251,16 @@ export async function emailReceipt(tenantId: string, saleId: string, _: ActionSt
 }
 
 export async function saveReceiptSettings(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  let layout: unknown;
+  try {
+    layout = JSON.parse(String(form.get('layout') ?? ''));
+  } catch {
+    return { error: 'The layout didn’t come through. Reload the page and try again.' };
+  }
+  if (!Array.isArray(layout)) return { error: 'The layout didn’t come through. Reload the page and try again.' };
   return attempt(async () => {
-    const field = (k: string) => String(form.get(k) ?? '');
-    await api('/tenant/receipt-settings', { tenantId, method: 'PATCH', body: { footer: field('footer'), phone: field('phone'), website: field('website') } });
+    await api('/tenant/receipt-settings', { tenantId, method: 'PATCH', body: { layout } });
     revalidatePath(`/b/${tenantId}/receipts`);
-    return { ok: 'Saved. New receipts will show this.' };
+    return { ok: 'Saved. New receipts will look like this.' };
   });
 }

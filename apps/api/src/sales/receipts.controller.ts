@@ -1,6 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { schema } from '@pos/db';
-import { receiptHtml, receiptText, type Receipt } from '@pos/receipts';
+import { layoutText, receiptHtml, receiptText, resolveReceiptLayout, type Receipt } from '@pos/receipts';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { Db } from '../core/database';
@@ -85,7 +85,7 @@ export class ReceiptsController {
       tx.select().from(schema.tenantLogos),
     ]);
     const logo = logoRow ? await this.logoFor(logoRow) : null;
-    const settings = tenant!.settings ?? {};
+    const layout = resolveReceiptLayout(tenant!.settings);
     // Balances go on the receipt when this sale touched the customer's account.
     const paid = sale.payments.filter((p) => p.status === 'succeeded');
     const usedCredit = paid.some((p) => p.method === 'store_credit');
@@ -94,8 +94,9 @@ export class ReceiptsController {
     const balances = sale.customerId && (usedCredit || usedCharge) ? await this.accounts.balance(sale.customerId) : null;
     return {
       saleId: sale.id,
-      business: { name: tenant!.name, phone: settings.phone || null, website: settings.website || null, footer: settings.footer || null },
+      business: { name: tenant!.name, phone: layoutText(layout, 'phone'), website: layoutText(layout, 'website'), footer: layoutText(layout, 'message') },
       logo,
+      layout,
       location: { name: location!.name, address: location!.address, timezone: location!.timezone },
       receiptNumber: sale.receiptNumber,
       status: sale.status,

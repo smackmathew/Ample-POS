@@ -6,7 +6,7 @@ export interface Me {
 }
 
 export interface CurrentTenant {
-  tenant: { id: string; name: string; slug: string; currency: string; receiptSettings: { footer?: string; phone?: string; website?: string } };
+  tenant: { id: string; name: string; slug: string; currency: string; receiptSettings: { footer?: string; phone?: string; website?: string; layout?: unknown[] } };
   membership: { id: string; role: { id: string; key: string }; permissions: string[] };
   enabledModules: string[];
   /** When the business logo last changed; null without one. */
