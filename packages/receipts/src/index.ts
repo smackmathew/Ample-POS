@@ -13,9 +13,24 @@ export interface ReceiptAddress {
   country: string;
 }
 
+/** The business logo, prepared by the API for receipts. */
+export interface ReceiptLogo {
+  /** A small PNG (base64), for printed pages and emails. */
+  png: string;
+  /** The same logo as black-and-white dots for thermal printers, at most 384 dots wide. */
+  raster: {
+    width: number;
+    height: number;
+    /** Rows top to bottom, each `ceil(width / 8)` bytes, high bit first, 1 = black (base64). */
+    data: string;
+  };
+}
+
 export interface Receipt {
   saleId: string;
   business: { name: string; phone: string | null; website: string | null; footer: string | null };
+  /** The business logo, when it has one. */
+  logo?: ReceiptLogo | null;
   location: { name: string; address: ReceiptAddress | null; timezone: string };
   receiptNumber: number | null;
   status: 'open' | 'completed' | 'voided';
@@ -127,9 +142,11 @@ function receiptRows(r: Receipt) {
  * A self-contained HTML receipt. Sized for 80mm receipt paper when printed
  * (and readable on a normal page or in an email).
  */
-export function receiptHtml(r: Receipt, options: { title?: string } = {}): string {
+export function receiptHtml(r: Receipt, options: { title?: string; /** Where the logo image comes from; emails pass a cid: reference. */ logoSrc?: string } = {}): string {
   const rows = receiptRows(r);
   const row = (left: string, right: string, cls = '') => `<tr class="${cls}"><td>${escape(left)}</td><td class="r">${escape(right)}</td></tr>`;
+  const logoSrc = r.logo ? (options.logoSrc ?? `data:image/png;base64,${r.logo.png}`) : null;
+  const logo = logoSrc ? `<img class="logo" src="${escape(logoSrc)}" alt="${escape(r.business.name)}">` : '';
   const voided = r.status === 'voided' ? '<p class="void">VOIDED — not a valid receipt</p>' : '';
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -140,6 +157,7 @@ export function receiptHtml(r: Receipt, options: { title?: string } = {}): strin
   .receipt { max-width: 72mm; margin: 0 auto; padding: 8px 0; }
   .c { text-align: center; }
   h1 { font-size: 16px; margin: 0 0 2px; }
+  .logo { display: block; max-width: 60%; max-height: 80px; margin: 0 auto 6px; }
   p { margin: 0; }
   .muted { color: #555; }
   hr { border: 0; border-top: 1px dashed #999; margin: 8px 0; }
@@ -151,7 +169,7 @@ export function receiptHtml(r: Receipt, options: { title?: string } = {}): strin
   .void { text-align: center; font-weight: 700; border: 2px solid #111; padding: 4px; margin: 6px 0; }
 </style></head>
 <body><div class="receipt">
-<div class="c"><h1>${escape(rows.header[0] ?? '')}</h1>${rows.header
+<div class="c">${logo}<h1>${escape(rows.header[0] ?? '')}</h1>${rows.header
     .slice(1)
     .map((l) => `<p class="muted">${escape(l)}</p>`)
     .join('')}</div>

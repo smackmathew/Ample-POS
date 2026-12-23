@@ -134,7 +134,7 @@ describe('modules', () => {
     expect(titles).toEqual(['Checkout', 'Products', 'Customers', 'Payments & cash', 'Team', 'Settings']);
     type Nav = { body: { sections: { title: string; items: { label: string; moduleId?: string }[] }[] } };
     const items = (title: string, nav: Nav) => nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
-    expect(items('Checkout', ownerNav)).toEqual(['Sales']);
+    expect(items('Checkout', ownerNav)).toEqual(['Sales', 'Receipts']);
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
     expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
     expect(items('Team', ownerNav)).toEqual(['Team', 'Roles', 'Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists', 'Audit log']);
@@ -142,7 +142,6 @@ describe('modules', () => {
       'Business details',
       'Locations & taxes',
       'Tools',
-      'Receipts',
       'Devices',
       'Website sync',
       'Billing',

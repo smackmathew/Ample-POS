@@ -47,6 +47,21 @@ describe('receipt printers', () => {
     expect(text(star)).toContain('\r\n');
   });
 
+  it('prints the logo first as a centred raster image, and skips a malformed one', () => {
+    // 16×2 dots: 2 bytes per row, 2 rows.
+    const logo = { png: '', raster: { width: 16, height: 2, data: Buffer.from([0xff, 0x00, 0x0f, 0xf0]).toString('base64') } };
+    const out = [...receiptEscPos({ ...receipt, logo })];
+    expect(out.slice(0, 2)).toEqual([0x1b, 0x40]);
+    expect(out.slice(2, 5)).toEqual([0x1b, 0x61, 1]);
+    expect(out.slice(5, 13)).toEqual([0x1d, 0x76, 0x30, 0, 2, 0, 2, 0]);
+    expect(out.slice(13, 17)).toEqual([0xff, 0x00, 0x0f, 0xf0]);
+    expect(out.slice(17, 21)).toEqual([0x0a, 0x1b, 0x61, 0]);
+    expect(text(Uint8Array.from(out.slice(21)))).toContain('Corner Cafe');
+    // Data that doesn't match the size is left out rather than garbling the printer.
+    const bad = { png: '', raster: { width: 16, height: 3, data: logo.raster.data } };
+    expect([...receiptEscPos({ ...receipt, logo: bad })]).toEqual([...receiptEscPos(receipt)]);
+  });
+
   it('keeps printable ASCII only', () => {
     expect(toPrinterAscii('Crème brûlée “special” – 2×')).toBe('Creme brulee "special" - 2x');
     expect(toPrinterAscii('☕ tea')).toBe('? tea');

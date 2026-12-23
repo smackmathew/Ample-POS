@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import request from 'supertest';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sniffLogoType } from '../src/platform/tenant.controller';
 import { Client, createTestApp } from './helpers';
@@ -69,7 +69,8 @@ describe('business logo', () => {
     other.tenantId = owner.tenantId;
     await other.get('/tenant/logo').expect(403);
 
-    await owner.put('/tenant/logo', { data: JPEG.toString('base64') }).expect(200);
+    const jpeg = await sharp({ create: { width: 40, height: 20, channels: 3, background: '#123456' } }).jpeg().toBuffer();
+    await owner.put('/tenant/logo', { data: jpeg.toString('base64') }).expect(200);
     expect((await binary(owner, '/tenant/logo').expect(200)).headers['content-type']).toBe('image/jpeg');
 
     await owner.delete('/tenant/logo').expect(204);
@@ -84,9 +85,11 @@ describe('business logo', () => {
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
     expect((await owner.put('/tenant/logo', { data: svg.toString('base64') }).expect(400)).body.message).toMatch(/PNG, JPEG or WebP/);
     await owner.put('/tenant/logo', { data: 'not base64!!' }).expect(400);
+    // Starts like a PNG but isn't one inside.
+    const broken = Buffer.concat([PNG.subarray(0, 16), Buffer.alloc(200, 7)]);
+    expect((await owner.put('/tenant/logo', { data: broken.toString('base64') }).expect(400)).body.message).toMatch(/couldn’t be read/);
     const big = Buffer.concat([PNG, Buffer.alloc(1024 * 1024)]);
     await owner.put('/tenant/logo', { data: big.toString('base64') }).expect(400);
     await owner.get('/tenant/logo').expect(404);
-    void request;
   });
 });

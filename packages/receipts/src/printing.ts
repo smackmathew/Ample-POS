@@ -43,12 +43,45 @@ export interface ReceiptPrintOptions {
   openDrawer?: boolean;
 }
 
+/** The logo as an ESC/POS raster image (GS v 0), centred, followed by a line feed. */
+export function escPosLogo(logo: NonNullable<Receipt['logo']>): number[] {
+  const rowBytes = Math.ceil(logo.raster.width / 8);
+  const data = decodeBase64(logo.raster.data);
+  const height = logo.raster.height;
+  if (!rowBytes || !height || data.length !== rowBytes * height) return [];
+  return [
+    ESC, 0x61, 1, // centre
+    GS, 0x76, 0x30, 0, rowBytes & 0xff, rowBytes >> 8, height & 0xff, height >> 8, // GS v 0: normal size, x bytes, y dots
+    ...data,
+    0x0a,
+    ESC, 0x61, 0, // back to left
+  ];
+}
+
+function decodeBase64(b64: string): number[] {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const clean = b64.replace(/[^A-Za-z0-9+/]/g, '');
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    buffer = (buffer << 6) | alphabet.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buffer >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
 /** A receipt as ESC/POS: Epson and most receipt printers. Ends with a feed and a cut. */
 export function receiptEscPos(r: Receipt, options: ReceiptPrintOptions = {}): Uint8Array {
   const text = toPrinterAscii(receiptText(r, columnsFor(options.paper)));
   return bytes(
     [ESC, 0x40], // initialise
     options.openDrawer ? [ESC, 0x70, 0, 25, 250] : [],
+    r.logo ? escPosLogo(r.logo) : [],
     text,
     '\n\n\n\n',
     [GS, 0x56, 0x42, 0], // feed and partial cut
