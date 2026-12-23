@@ -546,7 +546,7 @@ export class SalesService {
       .select({ enabled: schema.tenantModules.enabled })
       .from(schema.tenantModules)
       .where(and(eq(schema.tenantModules.moduleId, 'customers'), eq(schema.tenantModules.enabled, true)));
-    if (!on) throw new ForbiddenException('The Customers tool is turned off for this business');
+    if (!on) throw new ForbiddenException('The Customers module is turned off for this business');
     if (!hasPermission(currentTenant().permissions, 'customers.use')) throw new ForbiddenException('Missing permission: customers.use');
     const [customer] = await this.db.tx.select({ id: schema.customers.id }).from(schema.customers).where(eq(schema.customers.id, customerId));
     if (!customer) throw new BadRequestException('That customer no longer exists');

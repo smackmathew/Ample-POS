@@ -4,7 +4,7 @@ import { SEVERITY, utc, type Issue } from '@/lib/platform';
 
 const HINT: Record<string, string> = {
   billing: 'Stripe is retrying the subscription payment. Reach out to the owner to update their card.',
-  trial: 'Their paid tools are read-only. Offer help subscribing, or make a tool free for them.',
+  trial: 'Their paid modules are read-only. Offer help subscribing, or make a module free for them.',
   'card-failed': 'Several card payments were declined or errored. Check their card reader and Stripe account.',
   'card-stuck': 'A card payment never finished. Ask them to cancel it on the register or check the reader.',
   'refund-failed': 'The processor refused a refund. Check the payment in Stripe.',

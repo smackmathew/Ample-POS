@@ -1674,7 +1674,7 @@ export class ImportsService {
       .select({ enabled: schema.tenantModules.enabled })
       .from(schema.tenantModules)
       .where(eq(schema.tenantModules.moduleId, moduleId));
-    if (!row?.enabled) throw new ForbiddenException(`Turn on ${getModule(moduleId).name} in Tools first`);
+    if (!row?.enabled) throw new ForbiddenException(`Turn on ${getModule(moduleId).name} in Modules first`);
   }
 
   private async requireLocation(id: string) {

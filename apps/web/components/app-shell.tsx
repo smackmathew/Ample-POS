@@ -5,7 +5,7 @@ import { NavLink } from './nav-link';
 
 export interface ShellSection {
   title?: string;
-  items: { href: string; label: string; exact?: boolean }[];
+  items: { href: string; label: string; exact?: boolean; also?: string[] }[];
 }
 
 /** The Ample POS logo (public/logo.png, 4.9:1). */
@@ -46,7 +46,7 @@ export function AppShell({
           <ul className={`space-y-0.5 ${section.title ? 'p-1.5' : ''}`}>
             {section.items.map((item) => (
               <li key={item.href}>
-                <NavLink href={item.href} exact={item.exact}>
+                <NavLink href={item.href} exact={item.exact} also={item.also}>
                   {item.label}
                 </NavLink>
               </li>

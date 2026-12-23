@@ -177,7 +177,7 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
           {c.billing.freeSince ? (
             <>
               <p className="text-sm">
-                Free since {utc(c.billing.freeSince, false)}: {c.billing.freeReason}. Never billed, and paid tools never go read-only.
+                Free since {utc(c.billing.freeSince, false)}: {c.billing.freeReason}. Never billed, and paid modules never go read-only.
               </p>
               {c.billing.status && ['active', 'trialing', 'past_due'].includes(c.billing.status) && (
                 <p className="text-sm text-amber-800">They still have a paid subscription. Cancel it in Stripe so they aren’t charged.</p>
@@ -190,7 +190,7 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
           ) : (
             <ActionForm action={setCompanyFree.bind(null, c.id, true)} className="flex flex-wrap gap-2">
               <p className="w-full text-sm text-stone-600">
-                For your own test businesses, staff and partners: never billed, every tool fully usable, whatever the trial says.
+                For your own test businesses, staff and partners: never billed, every module fully usable, whatever the trial says.
               </p>
               <input name="reason" placeholder="Why, e.g. our own test business" required className="input max-w-sm" />
               <button className="btn">Make this business free</button>
@@ -232,15 +232,15 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
       )}
 
       <section className="card">
-        <h2 className="font-medium">Tools</h2>
+        <h2 className="font-medium">Modules</h2>
         <p className="text-sm text-stone-500">
-          Changes take effect at once and show in the business’s audit log as made by Ample POS support. <em>Free</em> tools stay on without being billed;{' '}
-          <em>blocked</em> tools are off and the business can’t turn them back on.
+          Changes take effect at once and show in the business’s audit log as made by Ample POS support. <em>Free</em> modules stay on without being billed;{' '}
+          <em>blocked</em> modules are off and the business can’t turn them back on.
         </p>
         <table className="mt-3 w-full text-sm">
           <thead className="text-left text-stone-500">
             <tr>
-              <th className="pb-1">Tool</th>
+              <th className="pb-1">Module</th>
               <th className="pb-1">Price / store</th>
               <th className="pb-1">On</th>
               <th className="pb-1">Free here</th>

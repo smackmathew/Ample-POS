@@ -1,7 +1,8 @@
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { formatDay } from '@/lib/time';
-import type { Location, Member, Role } from '@/lib/types';
+import { PageTabs, taskTabs } from '@/components/page-tabs';
+import { can, type CurrentTenant, type Location, type Member, type Role } from '@/lib/types';
 import { archiveChecklist, createChecklist } from '../../workforce-actions';
 
 interface Checklist {
@@ -20,7 +21,8 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export default async function ManageChecklists({ params }: { params: Promise<{ tenantId: string }> }) {
   const { tenantId } = await params;
-  const [lists, locations, roles, members] = await Promise.all([
+  const [current, lists, locations, roles, members] = await Promise.all([
+    api<CurrentTenant>('/tenant', { tenantId }),
     api<Checklist[]>('/tasks/checklists', { tenantId }),
     api<Location[]>('/locations', { tenantId }),
     api<Role[]>('/roles', { tenantId }),
@@ -34,7 +36,12 @@ export default async function ManageChecklists({ params }: { params: Promise<{ t
 
   return (
     <div className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">Checklists</h1>
+      <h1 className="text-2xl font-semibold">Tasks</h1>
+      <PageTabs
+        label="Tasks"
+        tabs={can(current.membership.permissions, 'tasks.complete') ? taskTabs(tenantId, true) : taskTabs(tenantId, true).slice(1)}
+        current={`/b/${tenantId}/tasks/manage`}
+      />
       <ul className="space-y-3">
         {lists.map((c) => (
           <li key={c.id} className="card">
