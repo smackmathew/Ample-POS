@@ -120,3 +120,44 @@ export async function archiveChecklist(tenantId: string, id: string) {
   await api(`/tasks/checklists/${id}`, { tenantId, method: 'PATCH', body: { archived: true } });
   revalidatePath(`${base(tenantId)}/tasks`, 'layout');
 }
+
+// Tasks (one-off) ------------------------------------------------------------------
+
+const taskDetails = (form: FormData) => ({
+  title: str(form, 'title'),
+  notes: str(form, 'notes'),
+  priority: str(form, 'priority') || 'normal',
+  dueDate: str(form, 'dueDate') || null,
+  ...(str(form, 'assigneeUserId') ? { assigneeUserId: str(form, 'assigneeUserId') } : {}),
+});
+
+export async function createTask(tenantId: string, _: ActionState, form: FormData): Promise<ActionState> {
+  return attempt(async () => {
+    await api('/tasks/items', { tenantId, method: 'POST', body: taskDetails(form) });
+    revalidatePath(`${base(tenantId)}/tasks`, 'layout');
+    return { ok: 'Task added' };
+  });
+}
+
+export async function updateTask(tenantId: string, id: string, _: ActionState, form: FormData): Promise<ActionState> {
+  return attempt(async () => {
+    const { notes, ...rest } = taskDetails(form);
+    await api(`/tasks/items/${id}`, { tenantId, method: 'PATCH', body: { ...rest, notes: notes || null } });
+    revalidatePath(`${base(tenantId)}/tasks`, 'layout');
+    return { ok: 'Saved' };
+  });
+}
+
+export async function setTaskStatus(tenantId: string, id: string, status: 'open' | 'in_progress' | 'done'): Promise<ActionState> {
+  return attempt(async () => {
+    await api(`/tasks/items/${id}`, { tenantId, method: 'PATCH', body: { status } });
+    revalidatePath(`${base(tenantId)}/tasks`, 'layout');
+  });
+}
+
+export async function deleteTask(tenantId: string, id: string): Promise<ActionState> {
+  return attempt(async () => {
+    await api(`/tasks/items/${id}`, { tenantId, method: 'DELETE' });
+    revalidatePath(`${base(tenantId)}/tasks`, 'layout');
+  });
+}

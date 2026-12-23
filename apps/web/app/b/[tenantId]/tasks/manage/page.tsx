@@ -1,7 +1,7 @@
 import { ActionForm } from '@/components/action-form';
 import { api } from '@/lib/api';
 import { formatDay } from '@/lib/time';
-import { PageTabs, taskTabs } from '@/components/page-tabs';
+import { PageTabs, taskPowers, taskTabs } from '@/components/page-tabs';
 import { can, type CurrentTenant, type Location, type Member, type Role } from '@/lib/types';
 import { archiveChecklist, createChecklist } from '../../workforce-actions';
 
@@ -39,7 +39,7 @@ export default async function ManageChecklists({ params }: { params: Promise<{ t
       <h1 className="text-2xl font-semibold">Tasks</h1>
       <PageTabs
         label="Tasks"
-        tabs={can(current.membership.permissions, 'tasks.complete') ? taskTabs(tenantId, true) : taskTabs(tenantId, true).slice(1)}
+        tabs={taskTabs(tenantId, taskPowers((p) => can(current.membership.permissions, p)))}
         current={`/b/${tenantId}/tasks/manage`}
       />
       <ActionForm action={createChecklist.bind(null, tenantId)} className="card space-y-3">

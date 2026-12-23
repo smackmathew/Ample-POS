@@ -595,6 +595,23 @@ export const checklistCompletions = pgTable('checklist_completions', {
   undoneBy: uuid('undone_by'),
 });
 
+/** One-off tasks, given to one person; recurring work lives in checklists. */
+export const tasks = pgTable('tasks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  title: text('title').notNull(),
+  notes: text('notes'),
+  priority: text('priority', { enum: ['low', 'normal', 'high'] }).notNull().default('normal'),
+  status: text('status', { enum: ['open', 'in_progress', 'done'] }).notNull().default('open'),
+  dueDate: date('due_date', { mode: 'string' }),
+  assigneeUserId: uuid('assignee_user_id').notNull(),
+  createdBy: uuid('created_by').notNull(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  completedBy: uuid('completed_by'),
+  createdAt: createdAt(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // Billing ---------------------------------------------------------------------
 
 export interface BilledItem {

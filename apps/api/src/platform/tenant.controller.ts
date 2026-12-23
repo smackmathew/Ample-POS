@@ -53,13 +53,13 @@ const receiptSettingsBody = z.object({
  * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
  * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc, which is hidden while empty.
  */
-const NAV_GROUPS = ['Checkout', 'Inventory', 'Customers', 'End of Day', 'Reports', 'Team', 'Misc', 'Settings'] as const;
+const NAV_GROUPS = ['Point of Sale', 'Inventory', 'Customers', 'End of Day', 'Reports', 'Team', 'Misc', 'Settings'] as const;
 type NavGroup = (typeof NAV_GROUPS)[number];
 
 /** Where each tool page goes, by path. */
 const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
-  '/sales': 'Checkout',
-  '/sales-history': 'Checkout',
+  '/sales': 'Point of Sale',
+  '/sales-history': 'Point of Sale',
   '/catalog': 'Inventory',
   '/inventory': 'Inventory',
   '/inventory/counts': 'Inventory',
@@ -77,7 +77,7 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/timecards': 'Team',
   '/schedule': 'Team',
   '/tasks': 'Team',
-  '/receipts': 'Checkout',
+  '/receipts': 'Point of Sale',
   '/sync': 'Settings',
 };
 
