@@ -282,7 +282,14 @@ by the API. Written against Shopify Admin API version 2026-10.
   With the time clock on, timecards show scheduled minutes next to worked.
 - **Tasks.** Checklists run once, daily or on chosen weekdays, for a person, a
   role or everyone at a location. Each day gets its own run; ticking an item
-  records who and when, and an unfinished one-off list carries over.
+  records who and when, and an unfinished one-off list carries over. One-off
+  tasks (the Tasks tab) have a title, notes, a due date and a priority, and move
+  from To do to In progress to Done. Anyone can give themselves a task; managers
+  (`tasks.manage`) can give tasks to anyone active in the business, and see,
+  edit and delete everyone's. Whoever made a task can edit or delete it, and
+  whoever it's given to can move it along. Who a manager may give tasks to is
+  decided in one place (`assertCanAssign`), so it can narrow to their own
+  reports once the management structure exists.
 - **Reports.** Sales by store day (gross, discounts, tax, refunds, net), totals
   by payment method, top products and a CSV download; stock value at cost; and
   hours worked with net sales per labor hour. Each section appears when its

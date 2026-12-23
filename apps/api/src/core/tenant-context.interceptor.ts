@@ -47,7 +47,7 @@ export class TenantContextInterceptor implements NestInterceptor {
     const req = context.switchToHttp().getRequest<AuthedRequest>();
     const user = req.auth!;
     const noTenant = meta<boolean>(NO_TENANT_KEY) ?? false;
-    const permission = meta<string>(PERMISSION_KEY);
+    const anyOf = meta<string[]>(PERMISSION_KEY);
     const moduleId = meta<ModuleId>(MODULE_KEY);
 
     const apiKey = req.apiKey ?? null;
@@ -120,8 +120,8 @@ export class TenantContextInterceptor implements NestInterceptor {
             if (!ctx.device) throw new UnauthorizedException('This device is not recognized or has been revoked');
           }
 
-          if (permission && !hasPermission(permissions, permission)) {
-            throw new ForbiddenException(`Missing permission: ${permission}`);
+          if (anyOf && !anyOf.some((p) => hasPermission(permissions, p))) {
+            throw new ForbiddenException(`Missing permission: ${anyOf.join(' or ')}`);
           }
           if (moduleId) {
             const [entitlement] = await tx

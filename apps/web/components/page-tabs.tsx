@@ -23,8 +23,15 @@ export const businessTabs = (tenantId: string) => [
   { href: `/b/${tenantId}/locations`, label: 'Locations & taxes' },
 ];
 
-/** Today is for doing tasks; Checklists, for whoever may build them. */
-export const taskTabs = (tenantId: string, canManage: boolean) => [
-  { href: `/b/${tenantId}/tasks`, label: 'Today' },
-  ...(canManage ? [{ href: `/b/${tenantId}/tasks/manage`, label: 'Checklists' }] : []),
+/**
+ * Today: the checklists to do today, for whoever does tasks. Tasks: one-off tasks, for everyone
+ * here. Checklists: building them, for whoever manages tasks.
+ */
+export const taskTabs = (tenantId: string, may: { complete: boolean; manage: boolean }) => [
+  ...(may.complete ? [{ href: `/b/${tenantId}/tasks`, label: 'Today' }] : []),
+  { href: `/b/${tenantId}/tasks/list`, label: 'Tasks' },
+  ...(may.manage ? [{ href: `/b/${tenantId}/tasks/manage`, label: 'Checklists' }] : []),
 ];
+
+/** What the signed-in member may do with tasks, for taskTabs. */
+export const taskPowers = (can: (p: string) => boolean) => ({ complete: can('tasks.complete'), manage: can('tasks.manage') });

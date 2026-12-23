@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { PageTabs, taskTabs } from '@/components/page-tabs';
+import { PageTabs, taskPowers, taskTabs } from '@/components/page-tabs';
 import { api } from '@/lib/api';
 import { formatDay, formatTime } from '@/lib/time';
 import { can, type CurrentTenant, type Location } from '@/lib/types';
@@ -20,15 +20,15 @@ export default async function TasksPage({ params, searchParams }: { params: Prom
   const { location } = await searchParams;
   const [current, locations] = await Promise.all([api<CurrentTenant>('/tenant', { tenantId }), api<Location[]>('/locations', { tenantId })]);
   const perms = current.membership.permissions;
-  // Someone who builds checklists but doesn't do tasks themselves only has the Checklists tab.
-  if (!can(perms, 'tasks.complete') && can(perms, 'tasks.manage')) redirect(`/b/${tenantId}/tasks/manage`);
+  // Someone who manages tasks but doesn't do checklists themselves has no Today tab: start them on Tasks.
+  if (!can(perms, 'tasks.complete') && can(perms, 'tasks.manage')) redirect(`/b/${tenantId}/tasks/list`);
   const loc = locations.find((l) => l.id === location) ?? locations[0];
   const { date, lists } = await api<{ date: string; lists: TodayList[] }>(`/tasks/today${loc ? `?locationId=${loc.id}` : ''}`, { tenantId });
 
   return (
     <div className="max-w-2xl space-y-6">
       <h1 className="text-2xl font-semibold">Tasks</h1>
-      <PageTabs label="Tasks" tabs={taskTabs(tenantId, can(perms, 'tasks.manage'))} current={`/b/${tenantId}/tasks`} />
+      <PageTabs label="Tasks" tabs={taskTabs(tenantId, taskPowers((p) => can(perms, p)))} current={`/b/${tenantId}/tasks`} />
       {locations.length > 1 && (
         <form className="flex gap-2">
           <select name="location" defaultValue={loc?.id} className="input w-48">

@@ -13,8 +13,8 @@ export const Public = () => SetMetadata(PUBLIC_KEY, true);
 /** Authenticated, but not scoped to a business (no X-Tenant-Id required). */
 export const NoTenant = () => SetMetadata(NO_TENANT_KEY, true);
 
-/** Member must hold this permission in the selected business. */
-export const RequirePermission = (permission: string) => SetMetadata(PERMISSION_KEY, permission);
+/** Member must hold this permission in the selected business (or, given several, any one of them). */
+export const RequirePermission = (...permissions: [string, ...string[]]) => SetMetadata(PERMISSION_KEY, permissions);
 
 /** Business must have this module enabled. */
 export const RequireModule = (moduleId: ModuleId) => SetMetadata(MODULE_KEY, moduleId);
