@@ -1,7 +1,9 @@
 // Drizzle table definitions mirroring migrations/*.sql. The SQL files are the
 // source of truth (they also carry RLS policies and grants); keep these in step.
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, date, integer, jsonb, pgTable, primaryKey, smallint, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, customType, date, integer, jsonb, pgTable, primaryKey, smallint, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 
@@ -598,6 +600,15 @@ export interface BilledItem {
   /** Monthly price per unit when billed; absent on items saved before prices could change. */
   unitMinor?: number;
 }
+
+/** The business's logo: PNG, JPEG or WebP, at most 1 MB, readable only by its members. */
+export const tenantLogos = pgTable('tenant_logos', {
+  tenantId: uuid('tenant_id').primaryKey(),
+  contentType: text('content_type').notNull(),
+  bytes: bytea('bytes').notNull(),
+  updatedBy: uuid('updated_by'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const tenantBilling = pgTable('tenant_billing', {
   tenantId: uuid('tenant_id').primaryKey(),

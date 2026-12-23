@@ -1,15 +1,28 @@
-import { Body, Controller, Get, Patch } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, NotFoundException, Patch, Put, Res, StreamableFile } from '@nestjs/common';
 import { schema } from '@pos/db';
 import { hasPermission, MODULES } from '@pos/modules';
 import { eq } from 'drizzle-orm';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { Db } from '../core/database';
 import { RequireModule, RequirePermission } from '../core/decorators';
 import { Events } from '../core/events';
-import { currentTenant } from '../core/request-context';
+import { currentTenant, currentUserId } from '../core/request-context';
 import { ZodPipe } from '../core/zod';
 import { standing } from '../billing/standing';
 import { enabledModuleIds } from './modules.controller';
+
+/** Logos are capped at 1 MB; base64 adds a third, so the text may be up to about 1.4 MB. */
+export const LOGO_MAX_BYTES = 1024 * 1024;
+const logoBody = z.object({ data: z.string().min(1).max(Math.ceil((LOGO_MAX_BYTES * 4) / 3) + 4) });
+
+/** The image type, read from the file's own first bytes (never from its name or a declared type). */
+export function sniffLogoType(bytes: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
 
 const updateTenantBody = z.object({ name: z.string().trim().min(1).max(100) });
 const optionalText = (max: number) =>
@@ -85,8 +98,11 @@ export class TenantController {
     const membership = currentTenant();
     const [tenant] = await this.db.tx.select().from(schema.tenants);
     const [billing] = await this.db.tx.select().from(schema.tenantBilling);
+    const [logo] = await this.db.tx.select({ updatedAt: schema.tenantLogos.updatedAt }).from(schema.tenantLogos);
     return {
       tenant,
+      // When the logo last changed, so pages can show it and refresh their copy; null without one.
+      logoUpdatedAt: logo?.updatedAt ?? null,
       membership: {
         id: membership.membershipId,
         role: { id: membership.roleId, key: membership.roleKey },
@@ -121,6 +137,47 @@ export class TenantController {
     const [tenant] = await this.db.tx.update(schema.tenants).set({ name: body.name }).where(eq(schema.tenants.id, tenantId)).returning();
     await this.events.record('tenant.updated', { type: 'tenant', id: tenantId }, { name: body.name });
     return tenant;
+  }
+
+  /** The business's logo, for its members only. */
+  @Get('tenant/logo')
+  async logo(@Res({ passthrough: true }) res: Response) {
+    const [logo] = await this.db.tx.select().from(schema.tenantLogos);
+    if (!logo) throw new NotFoundException('This business has no logo');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    return new StreamableFile(Buffer.from(logo.bytes), { type: logo.contentType, length: logo.bytes.length });
+  }
+
+  /** Sets the logo from a base64 PNG, JPEG or WebP of at most 1 MB. */
+  @RequirePermission('tenant.manage')
+  @Put('tenant/logo')
+  async setLogo(@Body(new ZodPipe(logoBody)) body: z.infer<typeof logoBody>) {
+    const { tenantId } = currentTenant();
+    const text = body.data.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text)) throw new BadRequestException('The logo didn’t upload properly. Try again.');
+    const bytes = Buffer.from(text, 'base64');
+    if (bytes.length > LOGO_MAX_BYTES) throw new BadRequestException('The logo must be 1 MB or smaller');
+    const contentType = sniffLogoType(bytes);
+    if (!contentType) throw new BadRequestException('The logo must be a PNG, JPEG or WebP image');
+    const row = { tenantId, contentType, bytes, updatedBy: currentUserId(), updatedAt: new Date() };
+    const [saved] = await this.db.tx
+      .insert(schema.tenantLogos)
+      .values(row)
+      .onConflictDoUpdate({ target: schema.tenantLogos.tenantId, set: { contentType, bytes, updatedBy: row.updatedBy, updatedAt: row.updatedAt } })
+      .returning({ updatedAt: schema.tenantLogos.updatedAt });
+    await this.events.audit('tenant.logo_updated', { type: 'tenant', id: tenantId }, { contentType, bytes: bytes.length });
+    return { contentType, bytes: bytes.length, updatedAt: saved!.updatedAt };
+  }
+
+  @RequirePermission('tenant.manage')
+  @Delete('tenant/logo')
+  @HttpCode(204)
+  async removeLogo() {
+    const { tenantId } = currentTenant();
+    const removed = await this.db.tx.delete(schema.tenantLogos).where(eq(schema.tenantLogos.tenantId, tenantId)).returning({ tenantId: schema.tenantLogos.tenantId });
+    if (removed.length) await this.events.audit('tenant.logo_removed', { type: 'tenant', id: tenantId });
   }
 
   /** What every receipt prints under the business name and at the bottom. */
