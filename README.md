@@ -1,11 +1,11 @@
 # POS Hub
 
-A modular, multi-tenant point-of-sale platform. Each business picks the tools it
+A modular, multi-tenant point-of-sale platform. Each business picks the modules it
 needs (catalog, inventory, checkout, time clock, scheduling, tasks, website sync,
 reporting) on one shared foundation of businesses, locations, people, roles,
 devices and an audit trail.
 
-![Tools page](docs/screenshots/tools.png)
+![Modules page](docs/screenshots/tools.png)
 
 ## Status
 
@@ -627,10 +627,10 @@ on the *Your businesses* page.
   - Shopify connections in error, and unresolved store sync problems;
   - registers left open for over a day.
 - **Activity:** every company's audit log in one feed, or one company's.
-- **Tools & prices:**
-  - Switch a tool off for everyone. It disappears for every company and stops
+- **Modules & prices:**
+  - Switch a module off for everyone. It disappears for every company and stops
     being billed until switched back on.
-  - Change a tool's monthly price, or clear it to go back to the built-in
+  - Change a module's monthly price, or clear it to go back to the built-in
     price. Subscriptions move to the new price at their next update.
 - **Support view:** open any business read-only, exactly as its owner sees
   it, for an hour (`POST /platform/companies/:id/support` with a reason). The

@@ -23,6 +23,8 @@ export interface NavItem {
   path: string;
   /** Hide the item from members who lack this permission. */
   permission?: string;
+  /** Or: show the item to members with any one of these. */
+  anyOf?: readonly string[];
 }
 
 export interface ModuleDefinition {
@@ -141,8 +143,8 @@ export const MODULES: readonly ModuleDefinition[] = [
       { key: 'tasks.manage', description: 'Create and assign tasks' },
     ],
     nav: [
-      { label: 'Today’s tasks', path: '/tasks', permission: 'tasks.complete' },
-      { label: 'Checklists', path: '/tasks/manage', permission: 'tasks.manage' },
+      // One entry: the Today tab for ticking tasks off, the Checklists tab for building them.
+      { label: 'Tasks', path: '/tasks', anyOf: ['tasks.complete', 'tasks.manage'] },
     ],
     phase: 6,
     monthlyPriceMinor: 499,
@@ -161,7 +163,7 @@ export const MODULES: readonly ModuleDefinition[] = [
   {
     id: 'reporting',
     name: 'Reporting',
-    description: 'Sales, inventory and labor reports across the tools you use.',
+    description: 'Sales, inventory and labor reports across the modules you use.',
     version: '0.1.0',
     dependsOn: [],
     permissions: [{ key: 'reports.read', description: 'View reports' }],

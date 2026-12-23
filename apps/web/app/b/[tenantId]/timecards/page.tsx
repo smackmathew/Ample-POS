@@ -42,6 +42,33 @@ export default async function TimecardsPage({ params, searchParams }: { params: 
           </Link>
         </div>
       </div>
+      <ActionForm action={addPunch.bind(null, tenantId, timezones)} className="card grid gap-2 sm:grid-cols-6">
+        <h2 className="font-medium sm:col-span-6">Add a missed punch</h2>
+        <select name="userId" className="input sm:col-span-2">
+          {members.map((m) => (
+            <option key={m.user.id} value={m.user.id}>
+              {m.user.displayName ?? m.user.email}
+            </option>
+          ))}
+        </select>
+        <select name="kind" className="input">
+          <option value="in">Clock in</option>
+          <option value="out">Clock out</option>
+          <option value="break_start">Break start</option>
+          <option value="break_end">Break end</option>
+        </select>
+        <input name="at" type="datetime-local" required className="input sm:col-span-2" />
+        <select name="locationId" className="input">
+          {locations.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name}
+            </option>
+          ))}
+        </select>
+        <input name="reason" placeholder="Reason (required)" required className="input sm:col-span-5" />
+        <button className="btn">Add</button>
+        <p className="text-xs text-stone-500 sm:col-span-6">Times are the store’s local time. You can’t change your own hours; another manager or the owner must.</p>
+      </ActionForm>
 
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
@@ -129,34 +156,6 @@ export default async function TimecardsPage({ params, searchParams }: { params: 
           </ul>
         </section>
       )}
-
-      <ActionForm action={addPunch.bind(null, tenantId, timezones)} className="card grid gap-2 sm:grid-cols-6">
-        <h2 className="font-medium sm:col-span-6">Add a missed punch</h2>
-        <select name="userId" className="input sm:col-span-2">
-          {members.map((m) => (
-            <option key={m.user.id} value={m.user.id}>
-              {m.user.displayName ?? m.user.email}
-            </option>
-          ))}
-        </select>
-        <select name="kind" className="input">
-          <option value="in">Clock in</option>
-          <option value="out">Clock out</option>
-          <option value="break_start">Break start</option>
-          <option value="break_end">Break end</option>
-        </select>
-        <input name="at" type="datetime-local" required className="input sm:col-span-2" />
-        <select name="locationId" className="input">
-          {locations.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.name}
-            </option>
-          ))}
-        </select>
-        <input name="reason" placeholder="Reason (required)" required className="input sm:col-span-5" />
-        <button className="btn">Add</button>
-        <p className="text-xs text-stone-500 sm:col-span-6">Times are the store’s local time. You can’t change your own hours; another manager or the owner must.</p>
-      </ActionForm>
     </div>
   );
 }

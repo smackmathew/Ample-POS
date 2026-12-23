@@ -279,7 +279,7 @@ export class PlatformAdminController {
   @Put('companies/:id/tools/:moduleId')
   async setTool(@Param('id', ParseUUIDPipe) id: string, @Param('moduleId') moduleId: string, @Body(new ZodPipe(toolBody)) body: z.infer<typeof toolBody>) {
     const admin = await this.access.require();
-    if (!isModuleId(moduleId)) throw new NotFoundException(`Unknown tool: ${moduleId}`);
+    if (!isModuleId(moduleId)) throw new NotFoundException(`Unknown module: ${moduleId}`);
     return this.platform.run(async (tx) => {
       await this.lockTenant(tx, id);
       const rows = await tx.select().from(schema.tenantModules).where(eq(schema.tenantModules.tenantId, id));
@@ -737,7 +737,7 @@ export class PlatformAdminController {
   @Put('tools/:moduleId')
   async setPlatformTool(@Param('moduleId') moduleId: string, @Body(new ZodPipe(platformToolBody)) body: z.infer<typeof platformToolBody>) {
     const admin = await this.access.require();
-    if (!isModuleId(moduleId)) throw new NotFoundException(`Unknown tool: ${moduleId}`);
+    if (!isModuleId(moduleId)) throw new NotFoundException(`Unknown module: ${moduleId}`);
     return this.platform.run(async (tx) => {
       const [before] = await tx.select().from(schema.platformModules).where(eq(schema.platformModules.moduleId, moduleId)).for('update');
       const set = {
@@ -998,7 +998,7 @@ export class PlatformAdminController {
                'Subscription payment failing' as title, 'Stripe status: ' || b.status as detail, b.updated_at as since
           from tenant_billing b join tenants t on t.id = b.tenant_id where b.status in ('past_due', 'unpaid')
         union all
-        select 'trial:' || b.tenant_id, b.tenant_id, t.name, 'low', 'Trial ended without a subscription', 'Paid tools are read-only', b.trial_ends_at
+        select 'trial:' || b.tenant_id, b.tenant_id, t.name, 'low', 'Trial ended without a subscription', 'Paid modules are read-only', b.trial_ends_at
           from tenant_billing b join tenants t on t.id = b.tenant_id
          where b.trial_ends_at < now() and (b.status is null or b.status not in ('active', 'trialing', 'past_due'))
            and exists (select 1 from tenant_modules tm where tm.tenant_id = b.tenant_id and tm.enabled and not tm.comped)

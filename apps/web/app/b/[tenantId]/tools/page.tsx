@@ -11,9 +11,9 @@ export default async function ToolsPage({ params }: { params: Promise<{ tenantId
 
   return (
     <div className="max-w-4xl">
-      <h1 className="text-2xl font-semibold">Tools</h1>
+      <h1 className="text-2xl font-semibold">Modules</h1>
       <p className="mt-1 text-sm text-stone-600">
-        Turn on the tools your business needs. You can change this any time, and you only pay for what’s on.
+        Turn on the modules your business needs. You can change this any time, and you only pay for what’s on.
       </p>
       <ul className="mt-6 grid gap-4 sm:grid-cols-2">
         {modules.map((m) => (

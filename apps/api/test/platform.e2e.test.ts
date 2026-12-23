@@ -131,24 +131,30 @@ describe('modules', () => {
     const ownerNav = await owner.get('/navigation').expect(200);
     const titles = ownerNav.body.sections.map((s: { title: string }) => s.title);
     // Grouped by job, cashier work first, Settings at the bottom; empty groups (here Misc) are left out.
-    expect(titles).toEqual(['Checkout', 'Inventory', 'Customers', 'Payments & cash', 'Team', 'Settings']);
+    expect(titles).toEqual(['Checkout', 'Inventory', 'Customers', 'End of Day', 'Team', 'Settings']);
     type Nav = { body: { sections: { title: string; items: { label: string; moduleId?: string }[] }[] } };
     const items = (title: string, nav: Nav) => nav.body.sections.find((s) => s.title === title)!.items.map((i) => i.label);
     expect(items('Checkout', ownerNav)).toEqual(['Sales', 'Sales history', 'Receipts']);
     expect(items('Inventory', ownerNav)[0]).toBe('Products');
     expect(items('Customers', ownerNav)).toEqual(['Customers', 'Gift cards']);
-    expect(items('Payments & cash', ownerNav)).toEqual(['Registers', 'Card payments']);
-    expect(items('Team', ownerNav)).toEqual(['Team', 'Roles', 'Clock in / out', 'Timecards', 'Schedule', 'Today’s tasks', 'Checklists', 'Audit log']);
+    expect(items('End of Day', ownerNav)).toEqual(['Registers']);
+    expect(items('Team', ownerNav)).toEqual(['Team', 'Roles', 'Clock in / out', 'Timecards', 'Schedule', 'Tasks']);
     expect(items('Settings', ownerNav)).toEqual([
       'Business details',
-      'Locations & taxes',
-      'Tools',
+      'Modules',
       'Devices',
+      'Card payments',
       'Website sync',
       'Billing',
       'Import & export',
       'API & webhooks',
+      'Audit log',
     ]);
+    // Locations & taxes is a tab of Business details, so that entry stays lit there.
+    const business = (ownerNav as { body: { sections: { items: { label: string; alsoActive?: string[] }[] }[] } }).body.sections
+      .flatMap((s) => s.items)
+      .find((i) => i.label === 'Business details')!;
+    expect(business.alsoActive).toEqual(['/locations']);
     // Tool pages say which tool they belong to; the business's own pages don't.
     const all = (ownerNav as Nav).body.sections.flatMap((s) => s.items);
     expect(all.find((i) => i.label === 'Gift cards')!.moduleId).toBe('gift-cards');
@@ -158,8 +164,9 @@ describe('modules', () => {
     const staff = await owner.invite(await Client.signIn(app), 'staff');
     const staffNav = await staff.get('/navigation').expect(200);
     expect(staffNav.body.sections.map((s: { title: string }) => s.title)).toEqual(['Checkout', 'Inventory', 'Customers', 'Team', 'Settings']);
-    expect(items('Team', staffNav)).toEqual(['Clock in / out', 'Schedule', 'Today’s tasks']);
-    expect(items('Settings', staffNav)).toEqual(['Locations & taxes']);
+    expect(items('Team', staffNav)).toEqual(['Clock in / out', 'Schedule', 'Tasks']);
+    // No register permission, so no End of Day group; Business details stays open to look at, as Locations was.
+    expect(items('Settings', staffNav)).toEqual(['Business details']);
   });
 
   it('records module changes in the audit log and outbox', async () => {

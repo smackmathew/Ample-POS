@@ -17,7 +17,7 @@ export default async function ToolsPage() {
   const [tools, catalog] = await Promise.all([api<PlatformTool[]>('/platform/tools'), api<PlanCatalog>('/platform/plans')]);
   return (
     <div className="max-w-6xl space-y-4">
-      <h1 className="text-2xl font-semibold">Plans, tools & prices</h1>
+      <h1 className="text-2xl font-semibold">Plans, modules & prices</h1>
 
       <h2 className="pt-2 font-medium">Plans</h2>
       <p className="text-sm text-stone-600">Shown on the public pricing page and used for every company on the plan. Leave a field empty for its default.</p>
@@ -52,16 +52,16 @@ export default async function ToolsPage() {
         ))}
       </div>
 
-      <h2 className="pt-4 font-medium">Add-on tools</h2>
+      <h2 className="pt-4 font-medium">Add-on modules</h2>
       <p className="text-stone-600">
-        Prices are per store per month. A new price applies to each company’s subscription at its next update (prorated by Stripe). Switching a tool off for everyone hides it from every company and stops
+        Prices are per store per month. A new price applies to each company’s subscription at its next update (prorated by Stripe). Switching a module off for everyone hides it from every company and stops
         billing for it.
       </p>
       <div className="card overflow-x-auto p-0">
         <table className="w-full text-sm">
           <thead className="bg-stone-50 text-left text-stone-500">
             <tr>
-              <th className="px-4 py-2">Tool</th>
+              <th className="px-4 py-2">Module</th>
               <th className="px-4 py-2 text-right">Companies</th>
               <th className="px-4 py-2">Monthly price</th>
               <th className="px-4 py-2">Availability</th>

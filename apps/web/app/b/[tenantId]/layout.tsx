@@ -40,6 +40,7 @@ export default async function TenantLayout({ children, params }: { children: Rea
       items: section.items.map((item) => ({
         href: `${base}${item.path}`,
         label: item.label,
+        also: item.alsoActive?.map((p) => `${base}${p}`),
       })),
     })),
   ];
@@ -90,8 +91,8 @@ function BillingBanner({ billing, href }: { billing: TenantBilling | null; href:
   let tone = 'border-amber-200 bg-amber-50';
   if (billing.standing === 'lapsed') {
     message = href
-      ? 'Your free trial has ended. Paid tools are read-only until you subscribe.'
-      : 'The free trial has ended. Paid tools are read-only until the owner subscribes.';
+      ? 'Your free trial has ended. Paid modules are read-only until you subscribe.'
+      : 'The free trial has ended. Paid modules are read-only until the owner subscribes.';
     tone = 'border-red-200 bg-red-50';
   } else if (billing.standing === 'past_due') {
     message = href ? 'Your last payment failed. Update your card to keep everything running.' : 'There is a billing problem; let the owner know.';

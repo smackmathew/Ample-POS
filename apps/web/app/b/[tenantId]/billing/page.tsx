@@ -42,7 +42,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
           <>
             <h2 className="text-lg font-semibold">Free account</h2>
             <p className="text-sm text-stone-600">
-              Ample POS has made this business free since {day(b.free.since)}. There’s nothing to pay, and every tool you turn on stays fully usable.
+              Ample POS has made this business free since {day(b.free.since)}. There’s nothing to pay, and every module you turn on stays fully usable.
             </p>
           </>
         ) : sub ? (
@@ -57,7 +57,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
             </div>
             {b.standing === 'past_due' && <p className="text-sm text-red-700">Your last payment didn’t go through. Update your card to avoid interruption.</p>}
             {sub.cancelAtPeriodEnd && (
-              <p className="text-sm text-stone-600">Your subscription is canceled and won’t renew. Paid tools become read-only after it ends.</p>
+              <p className="text-sm text-stone-600">Your subscription is canceled and won’t renew. Paid modules become read-only after it ends.</p>
             )}
             <div className="flex flex-wrap gap-2">
               {b.canManageOnline && (
@@ -84,7 +84,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
             <p className="text-sm text-stone-600">
               {b.standing === 'trial'
                 ? `Everything is free until ${day(b.trialEndsAt)}. Subscribe any time; you won’t be charged before your trial ends.`
-                : 'Your data is safe and you can still view it, but paid tools are read-only until you subscribe.'}
+                : 'Your data is safe and you can still view it, but paid modules are read-only until you subscribe.'}
             </p>
             <ActionForm action={startCheckout.bind(null, tenantId)}>
               <button className="btn">{b.provider === 'stripe' ? 'Subscribe with card' : 'Subscribe (test mode)'}</button>
@@ -149,7 +149,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
                 {current ? (
                   <p className="text-xs text-stone-500">
                     {b.website!.setupMinor === 0
-                      ? 'Connect your website under Website sync in Tools.'
+                      ? 'Connect your website under Website sync in Modules.'
                       : b.website!.setupCharged
                         ? 'Setup paid.'
                         : sub
@@ -176,7 +176,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
         <div className="flex items-baseline justify-between">
           <h2 className="font-medium">{sub ? 'Your monthly bill' : 'What you’ll pay'}</h2>
           <Link href={`/b/${tenantId}/tools`} className="text-sm text-stone-600 hover:underline">
-            Change tools
+            Change modules
           </Link>
         </div>
         <div className="card mt-2 overflow-x-auto p-0">
@@ -209,7 +209,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
               {!b.lines.length && !b.included.length && (
                 <tr>
                   <td className="px-6 py-3 text-stone-600" colSpan={4}>
-                    No tools are on yet.
+                    No modules are on yet.
                   </td>
                 </tr>
               )}
@@ -225,7 +225,7 @@ export default async function BillingPage({ params, searchParams }: { params: Pr
           </table>
         </div>
         <p className="mt-3 px-1 text-xs leading-relaxed text-stone-500">
-          Your plan covers your first location; each extra active location and each paid add-on tool (per location) is added. Changing plans or tools, or adding
+          Your plan covers your first location; each extra active location and each paid add-on module (per location) is added. Changing plans or modules, or adding
           and archiving locations, updates your bill
           {sub ? ' automatically, with the difference prorated on your next invoice.' : '.'} Prices in US dollars, before any sales tax.
         </p>

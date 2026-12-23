@@ -328,7 +328,7 @@ describe('importing from QuickBooks POS', () => {
       ).body;
       // Items with stock counts and Inventory off: turned down before anything runs, saying which tool.
       await owner.put('/modules/inventory', { enabled: false }).expect(200);
-      expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(403)).body.message).toBe('Turn on Inventory in Tools first');
+      expect((await owner.post(`/imports/${preview.batch.id}/commit`).expect(403)).body.message).toBe('Turn on Inventory in Modules first');
       expect((await owner.get(`/imports/${preview.batch.id}/status`).expect(200)).body).toMatchObject({ status: 'preview', startedAt: null });
       await owner.put('/modules/inventory', { enabled: true }).expect(200);
 

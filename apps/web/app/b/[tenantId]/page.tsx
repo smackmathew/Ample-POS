@@ -38,7 +38,7 @@ export default async function Dashboard({ params }: { params: Promise<{ tenantId
       ['/customers', 'Customers', 'Profiles and purchase history'],
       ['/inventory', 'Stock levels', 'What you have, store by store'],
       ['/reports', 'Reports', 'Sales, stock and labor'],
-      ['/tasks', 'Today’s tasks', 'Opening and closing checklists'],
+      ['/tasks', 'Tasks', 'Opening and closing checklists'],
     ] as const
   )
     .filter(([path]) => paths.has(path))
@@ -47,7 +47,7 @@ export default async function Dashboard({ params }: { params: Promise<{ tenantId
   const steps = [
     {
       done: current.enabledModules.length > 0,
-      label: 'Choose the tools your business uses',
+      label: 'Choose the modules your business uses',
       href: `${base}/tools`,
       show: can(perms, 'modules.manage'),
     },
@@ -108,7 +108,7 @@ export default async function Dashboard({ params }: { params: Promise<{ tenantId
             <p className="mt-2 text-stone-600">
               {locations.length === 0
                 ? 'Let’s get your store ready to sell.'
-                : `${locations.length} location${locations.length === 1 ? '' : 's'} · ${current.enabledModules.length} tools on`}
+                : `${locations.length} location${locations.length === 1 ? '' : 's'} · ${current.enabledModules.length} modules on`}
             </p>
           </div>
           {status && (
@@ -210,7 +210,7 @@ export default async function Dashboard({ params }: { params: Promise<{ tenantId
         )}
         {!week && (
           <section className="grid grid-cols-3 gap-4 self-start">
-            <Stat label="Tools on" value={current.enabledModules.length} />
+            <Stat label="Modules on" value={current.enabledModules.length} />
             <Stat label="Locations" value={locations.length} />
             <Stat label="Team" value={members?.length ?? '—'} />
           </section>

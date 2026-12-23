@@ -51,7 +51,7 @@ export default async function CompaniesPage({ searchParams }: { searchParams: Pr
               <th className="px-4 py-2">Cards</th>
               <th className="px-4 py-2 text-right">MRR</th>
               <th className="px-4 py-2 text-right">Sales, 30 days</th>
-              <th className="px-4 py-2 text-right">Tools</th>
+              <th className="px-4 py-2 text-right">Modules</th>
               <th className="px-4 py-2 text-right">Stores · people</th>
               <th className="px-4 py-2">Last activity</th>
               <th className="px-4 py-2 text-right">Issues</th>

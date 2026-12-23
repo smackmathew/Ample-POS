@@ -53,6 +53,33 @@ export default async function SchedulePage({ params, searchParams }: { params: P
           </Link>
         </div>
       </div>
+      {canManage && (
+        <ActionForm action={addShift.bind(null, tenantId, timezones)} className="card grid gap-2 sm:grid-cols-7">
+          <h2 className="font-medium sm:col-span-7">Add a shift</h2>
+          <select name="userId" className="input sm:col-span-2">
+            <option value="">Open shift</option>
+            {members
+              .filter((m) => m.status === 'active')
+              .map((m) => (
+                <option key={m.user.id} value={m.user.id}>
+                  {m.user.displayName ?? m.user.email}
+                </option>
+              ))}
+          </select>
+          <input name="date" type="date" defaultValue={monday} required className="input" />
+          <input name="start" type="time" defaultValue="09:00" required className="input" />
+          <input name="end" type="time" defaultValue="17:00" required className="input" />
+          <input name="position" placeholder="Position" className="input" />
+          <select name="locationId" className="input">
+            {locations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+          <button className="btn sm:col-span-7 sm:justify-self-start">Add as draft</button>
+        </ActionForm>
+      )}
       {canManage && drafts > 0 && (
         <ActionForm action={publishWeek.bind(null, tenantId, from, to)} className="card flex flex-wrap items-center justify-between gap-3 border-amber-200 bg-amber-50">
           <span className="text-sm">{drafts === 1 ? '1 draft shift isn’t' : `${drafts} draft shifts aren’t`} visible to your team yet.</span>
@@ -109,34 +136,6 @@ export default async function SchedulePage({ params, searchParams }: { params: P
           </tbody>
         </table>
       </div>
-
-      {canManage && (
-        <ActionForm action={addShift.bind(null, tenantId, timezones)} className="card grid gap-2 sm:grid-cols-7">
-          <h2 className="font-medium sm:col-span-7">Add a shift</h2>
-          <select name="userId" className="input sm:col-span-2">
-            <option value="">Open shift</option>
-            {members
-              .filter((m) => m.status === 'active')
-              .map((m) => (
-                <option key={m.user.id} value={m.user.id}>
-                  {m.user.displayName ?? m.user.email}
-                </option>
-              ))}
-          </select>
-          <input name="date" type="date" defaultValue={monday} required className="input" />
-          <input name="start" type="time" defaultValue="09:00" required className="input" />
-          <input name="end" type="time" defaultValue="17:00" required className="input" />
-          <input name="position" placeholder="Position" className="input" />
-          <select name="locationId" className="input">
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-          <button className="btn sm:col-span-7 sm:justify-self-start">Add as draft</button>
-        </ActionForm>
-      )}
     </div>
   );
 }

@@ -53,7 +53,7 @@ const receiptSettingsBody = z.object({
  * The sidebar, grouped by job rather than by tool: the cashier's work first, then the back office, the team's hours and tasks, Misc, and Settings last.
  * A tool's pages appear only while it is turned on, wherever they sit. A tool page not placed here lands in Misc, which is hidden while empty.
  */
-const NAV_GROUPS = ['Checkout', 'Inventory', 'Customers', 'Payments & cash', 'Reports', 'Team', 'Misc', 'Settings'] as const;
+const NAV_GROUPS = ['Checkout', 'Inventory', 'Customers', 'End of Day', 'Reports', 'Team', 'Misc', 'Settings'] as const;
 type NavGroup = (typeof NAV_GROUPS)[number];
 
 /** Where each tool page goes, by path. */
@@ -68,38 +68,39 @@ const TOOL_PAGE_GROUP: Record<string, NavGroup> = {
   '/customers': 'Customers',
   '/loyalty': 'Customers',
   '/gift-cards': 'Customers',
-  '/registers': 'Payments & cash',
-  '/payments': 'Payments & cash',
+  // Closing out the day: the register shifts and their cash counts. Pages added here should need
+  // pos.register.manage ("Open, close and reconcile registers") like Registers does.
+  '/registers': 'End of Day',
+  '/payments': 'Settings',
   '/reports': 'Reports',
   '/clock': 'Team',
   '/timecards': 'Team',
   '/schedule': 'Team',
   '/tasks': 'Team',
-  '/tasks/manage': 'Team',
   '/receipts': 'Checkout',
   '/sync': 'Settings',
 };
 
 /** Pages that are part of every business, not of a tool. */
-const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission?: string }[] = [
-  { group: 'Settings', label: 'Tools', path: '/tools', permission: 'modules.manage' },
+const BUSINESS_PAGES: { group: NavGroup; label: string; path: string; permission?: string; alsoActive?: string[] }[] = [
+  { group: 'Settings', label: 'Modules', path: '/tools', permission: 'modules.manage' },
   { group: 'Settings', label: 'Devices', path: '/devices', permission: 'devices.manage' },
   { group: 'Settings', label: 'API & webhooks', path: '/developers', permission: 'api.manage' },
-  { group: 'Settings', label: 'Business details', path: '/business', permission: 'tenant.manage' },
-  { group: 'Settings', label: 'Locations & taxes', path: '/locations' },
+  // Everyone may look; only tenant.manage and locations.manage may change things. Locations & taxes is its second tab.
+  { group: 'Settings', label: 'Business details', path: '/business', alsoActive: ['/locations'] },
   { group: 'Team', label: 'Team', path: '/team', permission: 'members.read' },
   { group: 'Team', label: 'Roles', path: '/roles', permission: 'roles.manage' },
   { group: 'Settings', label: 'Billing', path: '/billing', permission: 'billing.manage' },
   { group: 'Settings', label: 'Import & export', path: '/import', permission: 'data.manage' },
-  { group: 'Team', label: 'Audit log', path: '/audit', permission: 'audit.read' },
+  { group: 'Settings', label: 'Audit log', path: '/audit', permission: 'audit.read' },
 ];
 
 /** Page order within a group, where it matters; pages not listed keep their order after these. */
 const GROUP_ORDER: Partial<Record<NavGroup, string[]>> = {
-  // The people and what they may do first, then their hours and tasks, then the record of what they did.
-  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks', '/tasks/manage', '/audit'],
-  // The business's own setup first, then tool settings, then billing and data.
-  Settings: ['/business', '/locations', '/tools', '/devices', '/sync', '/billing', '/import', '/developers'],
+  // The people and what they may do first, then their hours and tasks.
+  Team: ['/team', '/roles', '/clock', '/timecards', '/schedule', '/tasks'],
+  // The business's own setup first, then tool settings, then billing and data, then the record of who did what.
+  Settings: ['/business', '/tools', '/devices', '/payments', '/sync', '/billing', '/import', '/developers', '/audit'],
 };
 
 @Controller()
@@ -226,8 +227,9 @@ export class TenantController {
   async navigation() {
     const { permissions } = currentTenant();
     const enabled = await enabledModuleIds(this.db);
-    const visible = (item: { permission?: string }) => !item.permission || hasPermission(permissions, item.permission);
-    type Item = { label: string; path: string; moduleId?: string };
+    const visible = (item: { permission?: string; anyOf?: readonly string[] }) =>
+      (!item.permission || hasPermission(permissions, item.permission)) && (!item.anyOf || item.anyOf.some((p) => hasPermission(permissions, p)));
+    type Item = { label: string; path: string; moduleId?: string; alsoActive?: string[] };
     const groups = new Map<NavGroup, Item[]>(NAV_GROUPS.map((g) => [g, []]));
     for (const m of MODULES) {
       if (!enabled.has(m.id)) continue;
@@ -235,8 +237,8 @@ export class TenantController {
         groups.get(TOOL_PAGE_GROUP[item.path] ?? 'Misc')!.push({ label: item.label, path: item.path, moduleId: m.id });
       }
     }
-    for (const { group, label, path, permission } of BUSINESS_PAGES) {
-      if (visible({ permission })) groups.get(group)!.push({ label, path });
+    for (const { group, label, path, permission, alsoActive } of BUSINESS_PAGES) {
+      if (visible({ permission })) groups.get(group)!.push({ label, path, ...(alsoActive ? { alsoActive } : {}) });
     }
     for (const [group, order] of Object.entries(GROUP_ORDER) as [NavGroup, string[]][]) {
       const rank = (path: string) => (order.includes(path) ? order.indexOf(path) : order.length);

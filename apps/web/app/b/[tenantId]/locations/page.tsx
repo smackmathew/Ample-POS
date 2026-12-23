@@ -1,4 +1,5 @@
 import { ActionForm } from '@/components/action-form';
+import { businessTabs, PageTabs } from '@/components/page-tabs';
 import { api } from '@/lib/api';
 import { can, type CurrentTenant, type Location, type LocationAddress } from '@/lib/types';
 import { formatPercent } from '@/lib/pricing';
@@ -14,7 +15,11 @@ export default async function LocationsPage({ params }: { params: Promise<{ tena
 
   return (
     <div className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">Locations &amp; taxes</h1>
+      <div>
+        <h1 className="text-2xl font-semibold">Business details</h1>
+        <p className="mt-1 text-sm text-stone-600">Each store’s address, time zone and sales tax rate.</p>
+      </div>
+      <PageTabs label="Business details" tabs={businessTabs(tenantId)} current={`/b/${tenantId}/locations`} />
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
         <thead className="text-left text-stone-500">

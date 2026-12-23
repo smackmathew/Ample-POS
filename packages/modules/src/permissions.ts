@@ -14,7 +14,7 @@ export const PLATFORM_PERMISSIONS: readonly PermissionDefinition[] = [
   { key: 'members.manage', description: 'Change member roles and suspend members' },
   { key: 'roles.manage', description: 'Create and edit roles' },
   { key: 'devices.manage', description: 'Register and revoke registers and handhelds' },
-  { key: 'modules.manage', description: 'Turn tools on and off for the business' },
+  { key: 'modules.manage', description: 'Turn modules on and off for the business' },
   { key: 'audit.read', description: 'View the audit log' },
   { key: 'billing.manage', description: 'Manage the subscription and payment method' },
   { key: 'api.manage', description: 'Create API keys and webhooks for other apps' },

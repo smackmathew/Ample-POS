@@ -52,6 +52,7 @@ describe('module registry', () => {
       const own = new Set(mod.permissions.map((p) => p.key));
       for (const item of mod.nav) {
         if (item.permission) expect(own.has(item.permission)).toBe(true);
+        for (const p of item.anyOf ?? []) expect(own.has(p)).toBe(true);
       }
     }
   });
