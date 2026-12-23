@@ -192,8 +192,8 @@ export default async function SalesHistory({
         )}
       </div>
       <p className="text-xs text-stone-500">
-        Imported sales show what your previous system sent: the day, receipt number, customer, items, tax and total. It didn’t send the cashier, the time or how
-        each sale was paid.
+        Imported sales show what your previous system sent: the day, receipt number, customer, items, tax and total, and the cashier and how it was paid when
+        it sent those. Sales imported before the Migration Assistant read them get them when the Assistant sends the same sales again.
       </p>
     </div>
   );

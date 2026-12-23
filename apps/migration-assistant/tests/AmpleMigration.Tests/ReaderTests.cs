@@ -75,6 +75,25 @@ public class ReaderTests
     private static readonly ReadOptions All = new(true, true, true, true, new DateOnly(2024, 3, 1), new DateOnly(2024, 4, 30));
 
     [Fact]
+    public void Sales_receipts_carry_the_cashier_and_how_they_were_paid()
+    {
+        var receipt = Receipt("T9", "3001", "2024-05-01", null, "Sales", null, "1.00", Line(null, "Mug", "1", "12.00", "12.00"));
+        receipt.Add(new XElement("Cashier", "Sam"),
+            new XElement("TenderCreditCardRet", new XElement("CardName", "Visa"), new XElement("TenderAmount", "10.00")),
+            new XElement("TenderCashRet", new XElement("TenderAmount", "2.00")),
+            new XElement("TenderCreditCardRet", new XElement("TenderAmount", "1.00")),
+            new XElement("TenderCashRet", new XElement("TenderAmount", "0.50")));
+        var parsed = QbposXml.ParseSalesReceipt(receipt);
+        Assert.Equal("Sam", parsed.Cashier);
+        // Cash first, then cards and the rest; a card by its name when it has one; each named once.
+        Assert.Equal("Cash, Visa, Credit card", parsed.PaidWith);
+        // An older receipt with neither.
+        var bare = QbposXml.ParseSalesReceipt(Receipt("T8", "3000", "2024-05-01", null, "Sales", null, "0", Line(null, "Mug", "1", "12.00", "12.00")));
+        Assert.Null(bare.Cashier);
+        Assert.Null(bare.PaidWith);
+    }
+
+    [Fact]
     public void Requests_are_qbposxml_3_0()
     {
         var request = QbposXml.Request("ItemInventoryQuery");

@@ -93,10 +93,12 @@ export class SalesHistoryController {
       quantity: number;
       total_minor: string;
       tax_minor: string;
+      cashier: string | null;
+      paid_with: string | null;
     }>(sql`
       with first as (select * from sales_history where id = ${id})
       select h.id::text, h.sold_on::text, h.receipt, h.location_id, l.name as location_name, h.customer_id, c.name as customer_name,
-        h.sku, h.description, h.quantity, h.total_minor, h.tax_minor
+        h.sku, h.description, h.quantity, h.total_minor, h.tax_minor, h.cashier, h.paid_with
       from first f
       join sales_history h on h.location_id = f.location_id and h.sold_on = f.sold_on
         and (h.id = f.id or (f.receipt is not null and h.receipt = f.receipt))
@@ -115,6 +117,8 @@ export class SalesHistoryController {
       quantity: number;
       total_minor: string;
       tax_minor: string;
+      cashier: string | null;
+      paid_with: string | null;
     }[];
     const first = lines[0];
     if (!first) throw new NotFoundException('Sale not found');
@@ -127,6 +131,8 @@ export class SalesHistoryController {
       locationName: first.location_name,
       customerId: customer?.customer_id ?? null,
       customerName: customer?.customer_name ?? null,
+      cashier: lines.find((l) => l.cashier)?.cashier ?? null,
+      paidWith: lines.find((l) => l.paid_with)?.paid_with ?? null,
       lines: lines.map((l) => ({ sku: l.sku, description: l.description, quantity: l.quantity, totalMinor: Number(l.total_minor), taxMinor: Number(l.tax_minor) })),
       subtotalMinor: lines.reduce((n, l) => n + Number(l.total_minor), 0),
       taxMinor: lines.reduce((n, l) => n + Number(l.tax_minor), 0),
@@ -156,7 +162,7 @@ export class SalesHistoryController {
     if (q.to) where.push(sql`h.sold_on <= ${q.to}::date`);
     // Every line of a receipt has the same receipt number and customer, so lines are filtered one by one.
     const { search, receiptNo } = searchTerms(q.q);
-    if (search) where.push(sql`(${receiptNo ? sql`h.receipt = ${receiptNo} or ` : sql``}c.name ilike ${search})`);
+    if (search) where.push(sql`(${receiptNo ? sql`h.receipt = ${receiptNo} or ` : sql``}c.name ilike ${search} or h.cashier ilike ${search})`);
     return sql.join(where, sql` and `);
   }
 
@@ -220,8 +226,8 @@ export class SalesHistoryController {
       select * from (
         select 'imported' as source, min(h.id)::text as id, (h.sold_on::timestamp at time zone l.timezone) as at, true as "dateOnly",
           h.receipt, h.location_id as "locationId", l.name as "locationName",
-          max(h.customer_id::text)::uuid as "customerId", max(c.name) as "customerName", null::text as cashier,
-          null::text as payment_methods,
+          max(h.customer_id::text)::uuid as "customerId", max(c.name) as "customerName", max(h.cashier) as cashier,
+          max(h.paid_with) as payment_methods,
           sum(h.quantity)::int as items, sum(h.tax_minor) as "taxMinor", sum(h.total_minor + h.tax_minor) as "totalMinor",
           0::bigint as "refundedMinor", 'completed' as status,
           left(string_agg(h.description, ', ' order by h.id), 200) as description
@@ -289,7 +295,7 @@ function toRow(r: Row): HistoryRow {
     taxMinor: Number(r.taxMinor),
     totalMinor: Number(r.totalMinor),
     refundedMinor: Number(r.refundedMinor),
-    paymentMethods: payment_methods ? payment_methods.split(',') : [],
+    paymentMethods: payment_methods ? payment_methods.split(',').map((m) => m.trim()).filter(Boolean) : [],
   };
 }
 

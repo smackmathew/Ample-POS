@@ -1024,6 +1024,9 @@ export const salesHistory = pgTable('sales_history', {
   quantity: integer('quantity').notNull(),
   totalMinor: bigint('total_minor', { mode: 'number' }).notNull(),
   taxMinor: bigint('tax_minor', { mode: 'number' }).notNull().default(0),
+  /** Who rang it up and how it was paid ("Cash, Visa"), as the previous system had them (migration 0044). */
+  cashier: text('cashier'),
+  paidWith: text('paid_with'),
   createdAt: createdAt(),
 });
 

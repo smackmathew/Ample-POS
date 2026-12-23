@@ -78,7 +78,7 @@ public static class ImportFiles
     public static IEnumerable<ImportFile> Sales(QbposData data, int maxRows = MaxRows)
     {
         var customers = data.Customers.GroupBy(c => c.ListId).ToDictionary(g => g.Key, g => g.First());
-        var header = new[] { "Receipt #", "Date", "Item Number", "Item Name", "Qty", "Ext Price", "Tax", "Customer", "EMail" };
+        var header = new[] { "Receipt #", "Date", "Item Number", "Item Name", "Qty", "Ext Price", "Tax", "Customer", "EMail", "Cashier", "Paid With" };
         var receipts = data.SalesReceipts
             .Where(r => !r.IsVoided && r.Date is not null && r.Lines.Count > 0)
             .OrderBy(r => r.Date)
@@ -95,7 +95,7 @@ public static class ImportFiles
                 {
                     r.Number, r.Date!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), l.ItemNumber, l.Name ?? "Item",
                     Quantity(sign < 0 ? -Math.Abs(l.Quantity) : l.Quantity), Money(amounts[i]), Money(taxes[i]),
-                    customer?.DisplayName, customer?.Email,
+                    customer?.DisplayName, customer?.Email, r.Cashier, r.PaidWith,
                 }).ToList();
             });
         return Split("sales", "QuickBooks POS sales", header, receipts, maxRows);
